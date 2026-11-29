@@ -5,7 +5,9 @@ import tomllib
 from pathlib import Path
 from PIL import Image
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 import unicodedata
+import re
 
 # Pasta onde está o app_supabase.py
 PASTA_APP = Path(__file__).resolve().parent
@@ -920,6 +922,51 @@ def obter_dias_semana(texto_dias):
             dias_encontrados.add(numero)
 
     return sorted(dias_encontrados)
+
+
+def extrair_hora_turma(texto_horario):
+    """Converte horários como 06:00, 06h, 6h30 em (hora, minuto)."""
+    if not texto_horario:
+        return None
+
+    texto = str(texto_horario).strip().lower()
+    resultado = re.search(
+        r"(\d{1,2})(?:\s*[:h]\s*(\d{1,2}))?",
+        texto
+    )
+
+    if not resultado:
+        return None
+
+    hora = int(resultado.group(1))
+    minuto = int(resultado.group(2) or 0)
+
+    if hora > 23 or minuto > 59:
+        return None
+
+    return hora, minuto
+
+
+def calcular_antecedencia_aula(data_aula, horario_turma):
+    horario = extrair_hora_turma(horario_turma)
+
+    if horario is None:
+        return None
+
+    agora_bahia = datetime.now(
+        ZoneInfo("America/Bahia")
+    )
+
+    data_hora_aula = datetime(
+        data_aula.year,
+        data_aula.month,
+        data_aula.day,
+        horario[0],
+        horario[1],
+        tzinfo=ZoneInfo("America/Bahia")
+    )
+
+    return data_hora_aula - agora_bahia
 
 
 def calcular_data_renovacao(
@@ -7017,6 +7064,36 @@ elif menu == "✅ Presenças":
                                 f"✅ Turma: {dados_aluno_ausencia[3]} - "
                                 f"{dados_aluno_ausencia[4]}"
                             )
+
+                            antecedencia_ausencia = (
+                                calcular_antecedencia_aula(
+                                    data_ausencia_futura,
+                                    dados_aluno_ausencia[4]
+                                )
+                            )
+
+                            if antecedencia_ausencia is None:
+                                st.warning(
+                                    "Não consegui identificar o horário "
+                                    "da turma para calcular as 4 horas."
+                                )
+                            elif antecedencia_ausencia >= timedelta(hours=4):
+                                horas_antecedencia = int(
+                                    antecedencia_ausencia.total_seconds()
+                                    // 3600
+                                )
+                                st.info(
+                                    f"✅ Com direito à reposição — aviso "
+                                    f"com aproximadamente {horas_antecedencia}h "
+                                    f"de antecedência."
+                                )
+                            else:
+                                st.warning(
+                                    "⚠️ Sem direito à reposição: o aviso "
+                                    "está sendo feito com menos de 4 horas "
+                                    "de antecedência. A vaga ainda será "
+                                    "liberada no mapa."
+                                )
                         else:
                             st.warning(
                                 "Essa data não corresponde aos dias "
@@ -7051,10 +7128,94 @@ elif menu == "✅ Presenças":
                             observacao_ausencia_futura
                         ))
 
-                        st.success(
-                            "✅ Ausência futura registrada. "
-                            "A vaga já está disponível no Mapa de vagas."
+                        antecedencia_salvar = calcular_antecedencia_aula(
+                            data_ausencia_futura,
+                            dados_aluno_ausencia[4]
                         )
+
+                        direito_reposicao_4h = (
+                            antecedencia_salvar is not None
+                            and antecedencia_salvar >= timedelta(hours=4)
+                        )
+
+                        if direito_reposicao_4h:
+                            cursor.execute("""
+                                SELECT id, status
+                                FROM reposicoes
+                                WHERE aluno_id = ?
+                                AND data_falta = ?
+                                ORDER BY id DESC
+                                LIMIT 1
+                            """, (
+                                dados_aluno_ausencia[0],
+                                str(data_ausencia_futura)
+                            ))
+
+                            reposicao_futura_existente = cursor.fetchone()
+
+                            if reposicao_futura_existente is None:
+                                cursor.execute("""
+                                    INSERT INTO reposicoes
+                                    (
+                                        aluno_id,
+                                        data_falta,
+                                        motivo,
+                                        direito_reposicao,
+                                        data_reposicao,
+                                        status,
+                                        turma_reposicao_id,
+                                        observacao
+                                    )
+                                    VALUES (?, ?, ?, 'Sim', NULL, 'Pendente', NULL, ?)
+                                """, (
+                                    dados_aluno_ausencia[0],
+                                    str(data_ausencia_futura),
+                                    observacao_ausencia_futura
+                                    or "Ausência avisada com antecedência",
+                                    "Gerada por ausência futura — aviso com 4h ou mais"
+                                ))
+                            elif reposicao_futura_existente[1] not in (
+                                "Realizada",
+                                "Dispensada"
+                            ):
+                                cursor.execute("""
+                                    UPDATE reposicoes
+                                    SET
+                                        direito_reposicao = 'Sim',
+                                        status = 'Pendente',
+                                        data_reposicao = NULL,
+                                        turma_reposicao_id = NULL,
+                                        observacao =
+                                            'Gerada por ausência futura — aviso com 4h ou mais'
+                                    WHERE id = ?
+                                """, (
+                                    reposicao_futura_existente[0],
+                                ))
+
+                            st.success(
+                                "✅ Ausência registrada, vaga liberada e "
+                                "reposição adicionada à lista de pendentes."
+                            )
+                        else:
+                            # Se não houver 4h de antecedência, não deixa uma
+                            # reposição automática pendente para essa ausência futura.
+                            cursor.execute("""
+                                DELETE FROM reposicoes
+                                WHERE aluno_id = ?
+                                AND data_falta = ?
+                                AND status = 'Pendente'
+                                AND observacao LIKE 'Gerada por ausência futura%'
+                            """, (
+                                dados_aluno_ausencia[0],
+                                str(data_ausencia_futura)
+                            ))
+
+                            st.success(
+                                "✅ Ausência registrada e vaga liberada. "
+                                "Sem direito à reposição por ter menos de "
+                                "4 horas de antecedência."
+                            )
+
                         st.rerun()
 
         with col_ausencias_registradas:
@@ -7119,14 +7280,30 @@ elif menu == "✅ Presenças":
                                     ausencia_futura[0],
                                 ))
 
+                                cursor.execute("""
+                                    DELETE FROM reposicoes
+                                    WHERE aluno_id = (
+                                        SELECT id
+                                        FROM alunos
+                                        WHERE nome = ?
+                                        LIMIT 1
+                                    )
+                                    AND data_falta = ?
+                                    AND status IN ('Pendente', 'Agendada')
+                                    AND observacao LIKE 'Gerada por ausência futura%'
+                                """, (
+                                    ausencia_futura[1],
+                                    str(ausencia_futura[2])
+                                ))
+
                                 st.rerun()
 
     elif secao_presencas == "⏩ Adiantar aula":
         st.subheader("⏩ Adiantar aula")
 
         st.caption(
-            "Use quando o aluno já sabe que não poderá comparecer "
-            "a uma aula futura e deseja realizá-la antes."
+            "Use para adiantar uma aula ou trocar o aluno de horário "
+            "na mesma data. A turma fixa do aluno não será alterada."
         )
 
         cursor.execute("""
@@ -7180,7 +7357,7 @@ elif menu == "✅ Presenças":
                 )
 
                 data_antecipada = st.date_input(
-                    "Data em que fará a aula antecipada",
+                    "Data em que fará a aula",
                     value=date.today(),
                     max_value=data_original_antecipacao,
                     key="data_aula_antecipada"
@@ -7199,9 +7376,9 @@ elif menu == "✅ Presenças":
                             "A data da aula original não corresponde "
                             "aos dias da turma regular do aluno."
                         )
-                    elif data_antecipada >= data_original_antecipacao:
+                    elif data_antecipada > data_original_antecipacao:
                         st.warning(
-                            "A aula antecipada precisa acontecer antes "
+                            "A nova aula não pode acontecer depois "
                             "da aula original."
                         )
                     else:
@@ -7313,6 +7490,16 @@ elif menu == "✅ Presenças":
                             ):
                                 continue
 
+                            # Se for troca no mesmo dia, não oferece
+                            # a própria turma/horário original do aluno.
+                            if (
+                                data_antecipada
+                                == data_original_antecipacao
+                                and turma_destino[0]
+                                == dados_aluno_antecipacao[2]
+                            ):
+                                continue
+
                             limite_destino = int(
                                 turma_destino[4] or 4
                             )
@@ -7378,8 +7565,15 @@ elif menu == "✅ Presenças":
                                 "Não há horários com vaga nessa data."
                             )
                         else:
+                            texto_horario_destino = (
+                                "Novo horário neste dia"
+                                if data_antecipada
+                                == data_original_antecipacao
+                                else "Horário para antecipar"
+                            )
+
                             turma_destino_label = st.selectbox(
-                                "Horário para antecipar",
+                                texto_horario_destino,
                                 list(
                                     opcoes_turmas_destino.keys()
                                 ),
@@ -7401,9 +7595,14 @@ elif menu == "✅ Presenças":
                 if (
                     dados_aluno_antecipacao
                     and turma_destino_id is not None
-                    and data_antecipada < data_original_antecipacao
+                    and data_antecipada <= data_original_antecipacao
                     and st.button(
-                        "⏩ Agendar aula antecipada",
+                        (
+                            "🔄 Trocar horário desta aula"
+                            if data_antecipada
+                            == data_original_antecipacao
+                            else "⏩ Agendar aula antecipada"
+                        ),
                         key="agendar_antecipacao",
                         use_container_width=True
                     )
@@ -7449,9 +7648,18 @@ elif menu == "✅ Presenças":
                             observacao_antecipacao
                         ))
 
-                        st.success(
-                            "✅ Aula antecipada agendada."
-                        )
+                        if (
+                            data_antecipada
+                            == data_original_antecipacao
+                        ):
+                            st.success(
+                                "✅ Horário desta aula alterado. "
+                                "A turma fixa do aluno continua a mesma."
+                            )
+                        else:
+                            st.success(
+                                "✅ Aula antecipada agendada."
+                            )
                         st.rerun()
 
         with col_ant_2:
@@ -9791,27 +9999,11 @@ elif menu == "👨‍🏫 Instrutores":
 
                     AND p.data BETWEEN ? AND ?
 
-                    AND (
-                        p.status = 'Presente'
-
-                        OR (
-                            p.status = 'Falta'
-
-                            AND NOT EXISTS (
-                                SELECT 1
-                                FROM reposicoes r
-                                WHERE r.aluno_id = p.aluno_id
-                                AND r.data_falta = p.data
-                                AND r.direito_reposicao = 'Sim'
-                                AND r.status IN (
-                                    'Pendente',
-                                    'Agendada',
-                                    'Realizada'
-                                )
-                            )
-                        )
-
-                        OR p.status = 'Reposição'
+                    AND p.status IN (
+                        'Presente',
+                        'Falta',
+                        'Reposição',
+                        'Antecipação'
                     )
 
                     ORDER BY
@@ -9830,11 +10022,30 @@ elif menu == "👨‍🏫 Instrutores":
                     aulas_pagamento
                 )
 
-                valor_por_presenca = (
-                    valor_aula_aluno
-                    * float(percentual)
-                    / 100
+                nome_normalizado_pagamento = (
+                    unicodedata.normalize(
+                        "NFKD",
+                        str(nome)
+                    )
+                    .encode("ASCII", "ignore")
+                    .decode()
+                    .lower()
+                    .strip()
                 )
+
+                if nome_normalizado_pagamento in (
+                    "jose mario",
+                    "jose mario "
+                ):
+                    # Regra específica do José Mário:
+                    # R$ 9,38 por aluno em Presença/Falta/aula realizada.
+                    valor_por_presenca = 9.38
+                else:
+                    valor_por_presenca = (
+                        valor_aula_aluno
+                        * float(percentual)
+                        / 100
+                    )
 
                 total_instrutor = (
                     quantidade_aulas
@@ -9909,7 +10120,7 @@ elif menu == "👨‍🏫 Instrutores":
                         # para falta remunerada
                         if status == "Falta":
                             status_exibicao = (
-                                "Falta sem reposição"
+                                "Falta (remunerada)"
                             )
                         else:
                             status_exibicao = status
