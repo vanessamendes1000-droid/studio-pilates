@@ -1081,8 +1081,128 @@ if menu == "🔄 Reposições":
     st.session_state.menu_ativo = "✅ Presenças"
     menu = "✅ Presenças"
 
+# =========================
+# CONFERÊNCIA DOS BOLETINS DO INSTRUTOR
+# =========================
+TAREFAS_BOLETIM = (
+    "Conferir todas as chamadas do dia",
+    "Conferir os boletins físicos",
+    "Fotografar os boletins preenchidos",
+    "Grampear e arquivar as folhas"
+)
+
+
+def instrutor_jose_mario(nome):
+    normal = unicodedata.normalize("NFKD", str(nome or ""))
+    normal = normal.encode("ASCII", "ignore").decode().lower()
+    return bool(re.search(r"\bjose\s+mario\b", normal))
+
+
+def preparar_boletins():
+    hoje_b = datetime.now(ZoneInfo("America/Bahia")).date()
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS controle_boletim_jm_inicio (
+            id INTEGER PRIMARY KEY,
+            data_inicio DATE NOT NULL
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS conferencias_boletim_jm (
+            data_boletim DATE PRIMARY KEY,
+            chamadas BOOLEAN NOT NULL DEFAULT FALSE,
+            folhas BOOLEAN NOT NULL DEFAULT FALSE,
+            fotos BOOLEAN NOT NULL DEFAULT FALSE,
+            arquivo BOOLEAN NOT NULL DEFAULT FALSE,
+            atualizado_em TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    cursor.execute("""
+        INSERT INTO controle_boletim_jm_inicio (id, data_inicio)
+        VALUES (1, ?) ON CONFLICT (id) DO NOTHING
+    """, (hoje_b,))
+    cursor.execute("SELECT data_inicio FROM controle_boletim_jm_inicio WHERE id = 1")
+    inicio_b = cursor.fetchone()[0]
+    cursor.execute("SELECT dias, instrutor FROM turmas")
+    dias_jm = set()
+    for dias, nome in cursor.fetchall():
+        if instrutor_jose_mario(nome):
+            dias_jm.update(obter_dias_semana(dias))
+    cursor.execute("SELECT data FROM dias_sem_aula")
+    fechados = {str(r[0])[:10] for r in cursor.fetchall()}
+    cursor.execute("SELECT DISTINCT data, instrutor_aula FROM presencas WHERE data >= ? AND data <= ?", (str(inicio_b), str(hoje_b)))
+    dias_dados = {str(r[0])[:10] for r in cursor.fetchall() if instrutor_jose_mario(r[1])}
+    cursor.execute("SELECT data_boletim FROM conferencias_boletim_jm")
+    existentes = {str(r[0])[:10] for r in cursor.fetchall()}
+    dia_b = inicio_b
+    while dia_b <= hoje_b:
+        chave = dia_b.isoformat()
+        if chave not in existentes and (chave in dias_dados or (dia_b.weekday() in dias_jm and chave not in fechados)):
+            cursor.execute("INSERT INTO conferencias_boletim_jm (data_boletim) VALUES (?) ON CONFLICT (data_boletim) DO NOTHING", (dia_b,))
+        dia_b += timedelta(days=1)
+    return hoje_b
+
+
+def salvar_tarefa_boletim(data_b, campo, chave):
+    # Somente nomes de colunas definidos pelo aplicativo.
+    if campo not in ("chamadas", "folhas", "fotos", "arquivo"):
+        return
+    cursor.execute(f"UPDATE conferencias_boletim_jm SET {campo} = ?, atualizado_em = CURRENT_TIMESTAMP WHERE data_boletim = ?", (bool(st.session_state[chave]), data_b))
+
+
+def mostrar_boletins_inicio():
+    hoje_b = preparar_boletins()
+    cursor.execute("""
+        SELECT data_boletim, chamadas, folhas, fotos, arquivo
+        FROM conferencias_boletim_jm
+        WHERE NOT (chamadas AND folhas AND fotos AND arquivo)
+        ORDER BY data_boletim DESC
+    """)
+    pendencias = cursor.fetchall()
+    with st.container(border=True):
+        st.markdown("#### 📋 Boletim do instrutor — José Mário")
+        if not pendencias:
+            st.success("Nenhuma conferência pendente.")
+        else:
+            st.warning(f"{len(pendencias)} dia(s) com conferência pendente.")
+            for registro in pendencias:
+                dia_b = registro[0]
+                feitos = sum(bool(v) for v in registro[1:])
+                with st.expander(f"{dia_b.strftime('%d/%m/%Y')} • {feitos}/4 tarefas", expanded=(dia_b == hoje_b or len(pendencias) == 1)):
+                    for i, campo in enumerate(("chamadas", "folhas", "fotos", "arquivo")):
+                        chave = f"boletim_jm_{dia_b.isoformat()}_{campo}"
+                        if chave not in st.session_state:
+                            st.session_state[chave] = bool(registro[i+1])
+                        st.checkbox(TAREFAS_BOLETIM[i], key=chave, on_change=salvar_tarefa_boletim, args=(dia_b, campo, chave))
+        with st.expander("Conferências concluídas"):
+            cursor.execute("""
+                SELECT data_boletim FROM conferencias_boletim_jm
+                WHERE chamadas AND folhas AND fotos AND arquivo
+                ORDER BY data_boletim DESC LIMIT 60
+            """)
+            concluidas = cursor.fetchall()
+            if not concluidas:
+                st.caption("Nenhuma conferência concluída ainda.")
+            for (dia_b,) in concluidas:
+                st.caption(f"✅ {dia_b.strftime('%d/%m/%Y')} — conferido e arquivado")
+
+
+def lembrar_boletim_chamada(data_aula, turmas_presenca, turmas_finalizadas):
+    hoje_b = preparar_boletins()
+    if data_aula > hoje_b:
+        return
+    turmas_jm = [t for t in turmas_presenca if instrutor_jose_mario(t[3]) and (sum(int(v or 0) for v in t[4:7]) > 0 or int(t[7] or 0) > 0)]
+    ids_finalizadas = {t[0] for t in turmas_finalizadas}
+    if not turmas_jm or not all(t[0] in ids_finalizadas for t in turmas_jm):
+        return
+    cursor.execute("SELECT chamadas, folhas, fotos, arquivo FROM conferencias_boletim_jm WHERE data_boletim = ?", (data_aula,))
+    registro = cursor.fetchone()
+    if registro is not None and not all(registro):
+        st.info("📋 Chamadas do José Mário finalizadas. Confira, fotografe, grampeie e arquive o boletim físico. Marque a conferência na tela Início.")
+
+
 if menu == "🏠 Início":
     st.title("Início")
+    mostrar_boletins_inicio()
 
     from datetime import date
     import calendar
@@ -4800,6 +4920,8 @@ elif menu == "✅ Presenças":
                     turmas_finalizadas.append(turma)
                 else:
                     turmas_pendentes.append(turma)
+
+            lembrar_boletim_chamada(data_aula, turmas_presenca, turmas_finalizadas)
 
             # Se a turma aberta já foi finalizada,
             # fecha automaticamente o formulário.
