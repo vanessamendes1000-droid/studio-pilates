@@ -1158,16 +1158,18 @@ def mostrar_boletins_inicio():
         ORDER BY data_boletim DESC
     """)
     pendencias = cursor.fetchall()
-    with st.container(border=True):
-        st.markdown("#### 📋 Boletim do instrutor — José Mário")
+    resumo_boletim = (
+        f"📋 Boletim José Mário · {len(pendencias)} dia(s) pendente(s)"
+        if pendencias else "📋 Boletim José Mário · Em dia"
+    )
+    with st.expander(resumo_boletim, expanded=False):
         if not pendencias:
-            st.success("Nenhuma conferência pendente.")
+            st.caption("Nenhuma conferência pendente.")
         else:
-            st.warning(f"{len(pendencias)} dia(s) com conferência pendente.")
             for registro in pendencias:
                 dia_b = registro[0]
                 feitos = sum(bool(v) for v in registro[1:])
-                with st.expander(f"{dia_b.strftime('%d/%m/%Y')} • {feitos}/4 tarefas", expanded=(dia_b == hoje_b or len(pendencias) == 1)):
+                with st.expander(f"{dia_b.strftime('%d/%m/%Y')} • {feitos}/4 tarefas", expanded=False):
                     for i, campo in enumerate(("chamadas", "folhas", "fotos", "arquivo")):
                         chave = f"boletim_jm_{dia_b.isoformat()}_{campo}"
                         if chave not in st.session_state:
