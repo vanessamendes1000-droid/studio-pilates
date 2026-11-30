@@ -157,12 +157,14 @@ st.set_page_config(
 # LOGIN
 # =========================
 
-cursor.execute("""CREATE TABLE IF NOT EXISTS gestao_usuarios (
-    id SERIAL PRIMARY KEY, login TEXT UNIQUE NOT NULL, nome TEXT NOT NULL,
-    senha_hash TEXT NOT NULL, perfil TEXT NOT NULL CHECK (perfil IN ('admin','auxiliar','instrutor')),
-    ativo BOOLEAN NOT NULL DEFAULT TRUE, versao INTEGER NOT NULL DEFAULT 1,
-    instrutor_nome TEXT, criado_em TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-)""")
+if not st.session_state.get('_v10_schema_160'):
+    cursor.execute("""CREATE TABLE IF NOT EXISTS gestao_usuarios (
+        id SERIAL PRIMARY KEY, login TEXT UNIQUE NOT NULL, nome TEXT NOT NULL,
+        senha_hash TEXT NOT NULL, perfil TEXT NOT NULL CHECK (perfil IN ('admin','auxiliar','instrutor')),
+        ativo BOOLEAN NOT NULL DEFAULT TRUE, versao INTEGER NOT NULL DEFAULT 1,
+        instrutor_nome TEXT, criado_em TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+    )""")
+    st.session_state['_v10_schema_160'] = True
 
 def hash_senha(senha):
     sal = secrets.token_hex(16)
@@ -411,26 +413,30 @@ if not st.session_state.logado:
     st.stop()
 perfil = usuario[3]
 if perfil != "instrutor":
-    cursor.execute("CREATE TABLE IF NOT EXISTS ausencias_futuras (id SERIAL PRIMARY KEY, aluno_id INTEGER NOT NULL, turma_id INTEGER NOT NULL, data DATE NOT NULL, observacao TEXT, criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(aluno_id,data))")
+    if not st.session_state.get('_v10_schema_414'):
+        cursor.execute("CREATE TABLE IF NOT EXISTS ausencias_futuras (id SERIAL PRIMARY KEY, aluno_id INTEGER NOT NULL, turma_id INTEGER NOT NULL, data DATE NOT NULL, observacao TEXT, criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(aluno_id,data))")
+        st.session_state['_v10_schema_414'] = True
     # =========================
     # TRANCAMENTOS DE MATRÍCULA
     # =========================
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS trancamentos_matricula
-        (
-            id SERIAL PRIMARY KEY,
-            aluno_id INTEGER NOT NULL,
-            turma_id INTEGER NOT NULL,
-            data_inicio DATE NOT NULL,
-            data_fim_prevista DATE,
-            garantia_ate DATE NOT NULL,
-            vaga_mantida_ate DATE,
-            status TEXT NOT NULL DEFAULT 'Ativo',
-            data_destrancamento DATE,
-            observacao TEXT,
-            criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
+    if not st.session_state.get('_v10_schema_418'):
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS trancamentos_matricula
+            (
+                id SERIAL PRIMARY KEY,
+                aluno_id INTEGER NOT NULL,
+                turma_id INTEGER NOT NULL,
+                data_inicio DATE NOT NULL,
+                data_fim_prevista DATE,
+                garantia_ate DATE NOT NULL,
+                vaga_mantida_ate DATE,
+                status TEXT NOT NULL DEFAULT 'Ativo',
+                data_destrancamento DATE,
+                observacao TEXT,
+                criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        st.session_state['_v10_schema_418'] = True
 
     # Ao chegar ao fim informado, o aluno volta automaticamente.
     cursor.execute("""
@@ -445,20 +451,22 @@ if perfil != "instrutor":
     # =========================
     # ANTECIPAÇÕES DE AULA
     # =========================
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS antecipacoes_aulas
-        (
-            id SERIAL PRIMARY KEY,
-            aluno_id INTEGER NOT NULL,
-            turma_original_id INTEGER NOT NULL,
-            data_original DATE NOT NULL,
-            turma_antecipada_id INTEGER NOT NULL,
-            data_antecipada DATE NOT NULL,
-            status TEXT NOT NULL DEFAULT 'Agendada',
-            observacao TEXT,
-            criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
+    if not st.session_state.get('_v10_schema_448'):
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS antecipacoes_aulas
+            (
+                id SERIAL PRIMARY KEY,
+                aluno_id INTEGER NOT NULL,
+                turma_original_id INTEGER NOT NULL,
+                data_original DATE NOT NULL,
+                turma_antecipada_id INTEGER NOT NULL,
+                data_antecipada DATE NOT NULL,
+                status TEXT NOT NULL DEFAULT 'Agendada',
+                observacao TEXT,
+                criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        st.session_state['_v10_schema_448'] = True
 
 
 
@@ -1312,22 +1320,26 @@ def instrutor_jose_mario(nome):
 
 def preparar_boletins():
     hoje_b = datetime.now(ZoneInfo("America/Bahia")).date()
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS controle_boletim_jm_inicio (
-            id INTEGER PRIMARY KEY,
-            data_inicio DATE NOT NULL
-        )
-    """)
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS conferencias_boletim_jm (
-            data_boletim DATE PRIMARY KEY,
-            chamadas BOOLEAN NOT NULL DEFAULT FALSE,
-            folhas BOOLEAN NOT NULL DEFAULT FALSE,
-            fotos BOOLEAN NOT NULL DEFAULT FALSE,
-            arquivo BOOLEAN NOT NULL DEFAULT FALSE,
-            atualizado_em TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
+    if not st.session_state.get('_v10_schema_1315'):
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS controle_boletim_jm_inicio (
+                id INTEGER PRIMARY KEY,
+                data_inicio DATE NOT NULL
+            )
+        """)
+        st.session_state['_v10_schema_1315'] = True
+    if not st.session_state.get('_v10_schema_1321'):
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS conferencias_boletim_jm (
+                data_boletim DATE PRIMARY KEY,
+                chamadas BOOLEAN NOT NULL DEFAULT FALSE,
+                folhas BOOLEAN NOT NULL DEFAULT FALSE,
+                fotos BOOLEAN NOT NULL DEFAULT FALSE,
+                arquivo BOOLEAN NOT NULL DEFAULT FALSE,
+                atualizado_em TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        st.session_state['_v10_schema_1321'] = True
     cursor.execute("""
         INSERT INTO controle_boletim_jm_inicio (id, data_inicio)
         VALUES (1, ?) ON CONFLICT (id) DO NOTHING
@@ -1420,21 +1432,27 @@ def lembrar_boletim_chamada(data_aula, turmas_presenca, turmas_finalizadas):
 def preparar_anotacoes_recepcao():
     if perfil == "instrutor":
         return
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS anotacoes_recepcao (
-            id SERIAL PRIMARY KEY,
-            titulo TEXT NOT NULL,
-            mensagem TEXT NOT NULL,
-            data_aviso DATE NOT NULL,
-            urgente BOOLEAN NOT NULL DEFAULT FALSE,
-            concluida BOOLEAN NOT NULL DEFAULT FALSE,
-            criado_em TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            concluida_em TIMESTAMPTZ
-        )
-    """)
+    if not st.session_state.get('_v10_schema_1423'):
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS anotacoes_recepcao (
+                id SERIAL PRIMARY KEY,
+                titulo TEXT NOT NULL,
+                mensagem TEXT NOT NULL,
+                data_aviso DATE NOT NULL,
+                urgente BOOLEAN NOT NULL DEFAULT FALSE,
+                concluida BOOLEAN NOT NULL DEFAULT FALSE,
+                criado_em TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                concluida_em TIMESTAMPTZ
+            )
+        """)
+        st.session_state['_v10_schema_1423'] = True
 
-    cursor.execute("ALTER TABLE anotacoes_recepcao ADD COLUMN IF NOT EXISTS autor_id INTEGER")
-    cursor.execute("ALTER TABLE anotacoes_recepcao ADD COLUMN IF NOT EXISTS autor_nome TEXT")
+    if not st.session_state.get('_v10_schema_1436'):
+        cursor.execute("ALTER TABLE anotacoes_recepcao ADD COLUMN IF NOT EXISTS autor_id INTEGER")
+        st.session_state['_v10_schema_1436'] = True
+    if not st.session_state.get('_v10_schema_1437'):
+        cursor.execute("ALTER TABLE anotacoes_recepcao ADD COLUMN IF NOT EXISTS autor_nome TEXT")
+        st.session_state['_v10_schema_1437'] = True
 
 
 if perfil != 'instrutor':
@@ -1807,7 +1825,6 @@ elif perfil == 'instrutor' and menu != '📝 Anotações':
     st.stop()
 elif menu == "🏠 Início":
     st.title("Início")
-    preparar_anotacoes_recepcao()
     cursor.execute("""
         SELECT COUNT(*) FROM anotacoes_recepcao
         WHERE NOT concluida AND data_aviso <= ?
@@ -2787,7 +2804,6 @@ elif menu == "🏠 Início":
 
 elif menu == "📝 Anotações":
     st.title("Anotações da recepção")
-    preparar_anotacoes_recepcao()
     hoje_recados = datetime.now(ZoneInfo("America/Bahia")).date()
     st.caption("Deixe recados e tarefas para a equipe da recepção. Os avisos ficam salvos até serem concluídos.")
     cursor.execute("""
@@ -7742,18 +7758,20 @@ elif menu == "✅ Presenças":
             "A vaga ficará disponível automaticamente no Mapa de vagas."
         )
 
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS ausencias_futuras
-            (
-                id SERIAL PRIMARY KEY,
-                aluno_id INTEGER NOT NULL,
-                turma_id INTEGER NOT NULL,
-                data DATE NOT NULL,
-                observacao TEXT,
-                criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE (aluno_id, data)
-            )
-        """)
+        if not st.session_state.get('_v10_schema_7745'):
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS ausencias_futuras
+                (
+                    id SERIAL PRIMARY KEY,
+                    aluno_id INTEGER NOT NULL,
+                    turma_id INTEGER NOT NULL,
+                    data DATE NOT NULL,
+                    observacao TEXT,
+                    criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE (aluno_id, data)
+                )
+            """)
+            st.session_state['_v10_schema_7745'] = True
 
         col_nova_ausencia, col_ausencias_registradas = st.columns(2)
 
@@ -8505,18 +8523,20 @@ elif menu == "✅ Presenças":
 
         # A tabela continua existindo para preservar ausências futuras
         # que já tenham sido registradas anteriormente.
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS ausencias_futuras
-            (
-                id SERIAL PRIMARY KEY,
-                aluno_id INTEGER NOT NULL,
-                turma_id INTEGER NOT NULL,
-                data DATE NOT NULL,
-                observacao TEXT,
-                criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE (aluno_id, data)
-            )
-        """)
+        if not st.session_state.get('_v10_schema_8508'):
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS ausencias_futuras
+                (
+                    id SERIAL PRIMARY KEY,
+                    aluno_id INTEGER NOT NULL,
+                    turma_id INTEGER NOT NULL,
+                    data DATE NOT NULL,
+                    observacao TEXT,
+                    criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE (aluno_id, data)
+                )
+            """)
+            st.session_state['_v10_schema_8508'] = True
 
         conn.commit()
 
