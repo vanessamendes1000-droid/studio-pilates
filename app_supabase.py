@@ -948,6 +948,24 @@ button[kind="secondary"]:has(p:first-child) {
  .st-key-seletor_presencas_mobile [role="radiogroup"] label {margin:0 !important; min-width:0; padding:.4rem !important;}
  .st-key-seletor_presencas_mobile [role="radiogroup"] label p {font-size:.72rem !important;}
 }
+/* Mobile: acabamento compacto, sem alterar o desktop. */
+@media (max-width: 767px) {
+ [data-testid="stMainBlockContainer"], .block-container {padding-top:3.4rem !important; padding-bottom:calc(5rem + env(safe-area-inset-bottom)) !important;}
+ [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {gap:.65rem !important;}
+ .st-key-mobile_header {padding:.55rem .65rem !important;}
+ .st-key-mobile_header [data-testid="stVerticalBlock"] {gap:.1rem !important;}
+ .st-key-mobile_header p {margin:0 !important; line-height:1.25 !important;}
+ .st-key-mobile_header [data-testid="stHorizontalBlock"] {align-items:center !important;}
+ .st-key-mobile_header img {max-width:36px !important;}
+ .st-key-mobile_header [data-testid="stColumn"]:first-child {flex:0 0 36px !important;}
+ .st-key-mobile_shortcuts button {min-height:48px !important; height:auto !important;}
+ .st-key-mobile_shortcuts button p, .st-key-mobile_shortcuts button [data-testid="stMarkdownContainer"] {white-space:normal !important; overflow:visible !important; text-overflow:clip !important; overflow-wrap:anywhere; line-height:1.2 !important; font-size:.72rem !important;}
+ .st-key-mobile_bottom {isolation:isolate; width:100% !important; box-sizing:border-box;}
+ .st-key-mobile_bottom button {width:100% !important; min-height:48px !important;}
+ .st-key-mobile_bottom button p {white-space:pre-line !important; text-align:center !important; line-height:1.2 !important;}
+ [data-testid="stAppDeployButton"], [data-testid="stStatusWidget"], [data-testid="stAppViewerBadge"], [data-testid="stHostedAppBadge"], [data-testid="stBottomBlockContainer"]:has([data-testid="stAppViewerBadge"]), .viewerBadge_container__1QSob, .viewerBadge_link__1S137, [class*="viewerBadge_container"], [class*="viewerBadge_link"], [class*="styles_viewerBadge"] {display:none !important;}
+ hr {margin:.65rem 0 !important;}
+}
 </style>
 """, unsafe_allow_html=True)
 logo = Image.open("logo_pilates.png")
@@ -1184,7 +1202,7 @@ def abrir_mais_mobile():
 
 with st.container(key="mobile_header"):
     marca, texto_marca = st.columns([1, 4], gap="small")
-    marca.image(logo, width=42)
+    marca.image(logo, width=36)
     with texto_marca:
         st.markdown("**Studio de Pilates**")
         st.caption(f"{usuario[2]} · {perfil}")
@@ -1192,14 +1210,14 @@ with st.container(key="mobile_header"):
 with st.container(key="mobile_bottom"):
     nav = st.columns(4, gap="small")
     for i, (rotulo, destino) in enumerate([
-        ("🏠 Início", "🏠 Início"), ("✅ Presenças", "✅ Presenças"),
-        ("📝 Recados", "📝 Anotações")
+        ("🏠\nInício", "🏠 Início"), ("✅\nPresenças", "✅ Presenças"),
+        ("📝\nRecados", "📝 Anotações")
     ]):
         if destino in opcoes_menu:
             nav[i].button(rotulo, key=f"mobile_nav_{i}", use_container_width=True,
                           on_click=navegar_mobile, args=(destino,),
                           type="primary" if menu == destino else "secondary")
-    nav[3].button("☰ Mais", key="mobile_nav_mais", use_container_width=True, on_click=abrir_mais_mobile)
+    nav[3].button("☰\nMais", key="mobile_nav_mais", use_container_width=True, on_click=abrir_mais_mobile)
 
 if menu == "🏠 Início" or st.session_state.get("mobile_mais_aberto", False):
     with st.container(key="mobile_shortcuts"):
@@ -1208,7 +1226,7 @@ if menu == "🏠 Início" or st.session_state.get("mobile_mais_aberto", False):
         for i in range(0, len(atalhos), 3):
             linha = st.columns(3, gap="small")
             for j, destino in enumerate(atalhos[i:i+3]):
-                linha[j].button(destino, key=f"mobile_atalho_{i+j}", use_container_width=True,
+                linha[j].button("⚙️ Usuários" if destino == "⚙️ Gerenciar usuários" else destino, key=f"mobile_atalho_{i+j}", use_container_width=True,
                                on_click=navegar_mobile, args=(destino,))
         if st.button("Sair da conta", key="mobile_sair", use_container_width=True):
             conn.close()
