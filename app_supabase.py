@@ -905,7 +905,7 @@ button[kind="secondary"]:has(p:first-child) {
 .st-key-mobile_header, .st-key-mobile_bottom, .st-key-mobile_shortcuts {display:none !important;}
 @media (max-width: 767px) {
  .st-key-mobile_header, .st-key-mobile_bottom, .st-key-mobile_shortcuts {display:flex !important;}
- [data-testid="stMainBlockContainer"], .block-container {padding: 0.65rem 0.8rem 6.5rem !important; max-width:100% !important;}
+ [data-testid="stMainBlockContainer"], .block-container {padding: 4rem 0.8rem 7rem !important; max-width:100% !important;}
  [data-testid="stSidebar"] {max-width: min(80vw, 290px) !important;}
  [data-testid="stSidebar"] img {max-width:72px !important;}
  [data-testid="stSidebar"] .stButton > button {min-height:40px !important; padding:0.35rem !important;}
@@ -928,6 +928,26 @@ button[kind="secondary"]:has(p:first-child) {
  input, textarea {font-size:16px !important;}
 }
 
+
+@media (max-width: 767px) {
+ .st-key-mobile_header {padding:.5rem .65rem !important; gap:0 !important;}
+ .st-key-mobile_header [data-testid="stColumn"]:first-child {flex:0 0 44px !important;}
+ .st-key-mobile_header [data-testid="stCaptionContainer"] p {color:#d3e5ef !important; font-size:.7rem !important;}
+ .st-key-mobile_shortcuts button {min-height:56px !important; padding:.3rem .15rem !important; font-size:.72rem !important; line-height:1.15 !important;}
+ .st-key-mobile_shortcuts [data-testid="stVerticalBlock"] {gap:.35rem !important;}
+ .st-key-mobile_bottom {bottom:0 !important; z-index:99999 !important; padding:.25rem .35rem calc(.25rem + env(safe-area-inset-bottom)) !important;}
+ .st-key-mobile_bottom button {min-height:44px !important; background:transparent !important; border:0 !important; box-shadow:none !important; color:white !important; font-size:.67rem !important;}
+ .st-key-mobile_bottom button p {color:white !important; font-size:.67rem !important;}
+ .st-key-mobile_bottom button[kind="primary"] {background:#347398 !important;}
+ .st-key-resumo_presencas_mobile [data-testid="stHorizontalBlock"] {flex-wrap:nowrap !important; gap:.3rem !important;}
+ .st-key-resumo_presencas_mobile [data-testid="stColumn"] {min-width:0 !important; width:0 !important; flex:1 1 0 !important;}
+ .st-key-resumo_presencas_mobile [data-testid="stMetric"] {padding:.4rem !important; min-height:76px;}
+ .st-key-resumo_presencas_mobile [data-testid="stMetricLabel"] p {font-size:.65rem !important; white-space:normal !important; overflow-wrap:anywhere;}
+ .st-key-resumo_presencas_mobile [data-testid="stMetricValue"] {font-size:1.15rem !important;}
+ .st-key-seletor_presencas_mobile [role="radiogroup"] {display:grid !important; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.35rem !important;}
+ .st-key-seletor_presencas_mobile [role="radiogroup"] label {margin:0 !important; min-width:0; padding:.4rem !important;}
+ .st-key-seletor_presencas_mobile [role="radiogroup"] label p {font-size:.72rem !important;}
+}
 </style>
 """, unsafe_allow_html=True)
 logo = Image.open("logo_pilates.png")
@@ -1163,8 +1183,11 @@ def abrir_mais_mobile():
     st.session_state["mobile_mais_aberto"] = not st.session_state.get("mobile_mais_aberto", False)
 
 with st.container(key="mobile_header"):
-    st.markdown("**Studio de Pilates · Sistema de Gestão**")
-    st.caption(f"{usuario[2]} · {perfil}")
+    marca, texto_marca = st.columns([1, 4], gap="small")
+    marca.image(logo, width=42)
+    with texto_marca:
+        st.markdown("**Studio de Pilates**")
+        st.caption(f"{usuario[2]} · {perfil}")
 
 with st.container(key="mobile_bottom"):
     nav = st.columns(4, gap="small")
@@ -1182,9 +1205,9 @@ if menu == "🏠 Início" or st.session_state.get("mobile_mais_aberto", False):
     with st.container(key="mobile_shortcuts"):
         st.markdown("**Acesso rápido**")
         atalhos = [o for o in opcoes_menu if o != "🏠 Início"]
-        for i in range(0, len(atalhos), 2):
-            linha = st.columns(2, gap="small")
-            for j, destino in enumerate(atalhos[i:i+2]):
+        for i in range(0, len(atalhos), 3):
+            linha = st.columns(3, gap="small")
+            for j, destino in enumerate(atalhos[i:i+3]):
                 linha[j].button(destino, key=f"mobile_atalho_{i+j}", use_container_width=True,
                                on_click=navegar_mobile, args=(destino,))
         if st.button("Sair da conta", key="mobile_sair", use_container_width=True):
@@ -5337,22 +5360,23 @@ elif menu == "✅ Presenças":
         cursor.fetchone()[0] or 0
     )
 
-    col_pres_1, col_pres_2, col_pres_3 = st.columns(3)
+    with st.container(key="resumo_presencas_mobile"):
+        col_pres_1, col_pres_2, col_pres_3 = st.columns(3)
 
-    col_pres_1.metric(
-        "📋 Turmas de hoje",
-        total_turmas_hoje_quadro
-    )
+        col_pres_1.metric(
+            "📋 Turmas de hoje",
+            total_turmas_hoje_quadro
+        )
 
-    col_pres_2.metric(
-        "✅ Chamadas finalizadas",
-        total_chamadas_finalizadas_quadro
-    )
+        col_pres_2.metric(
+            "✅ Chamadas finalizadas",
+            total_chamadas_finalizadas_quadro
+        )
 
-    col_pres_3.metric(
-        "🔄 Reposições pendentes",
-        reposicoes_pendentes_quadro
-    )
+        col_pres_3.metric(
+            "🔄 Reposições pendentes",
+            reposicoes_pendentes_quadro
+        )
 
     if chamadas_pendentes_hoje_quadro > 0:
         st.caption(
@@ -5362,19 +5386,20 @@ elif menu == "✅ Presenças":
 
     st.divider()
 
-    secao_presencas = st.radio(
-        "Visualização",
-        [
-            "✅ Fazer chamada",
-            "📋 Histórico de presenças",
-            "🔄 Reposições",
-            "📅 Ausência futura",
-            "🔎 Mapa de vagas",
-            "⏩ Adiantar aula"
-        ],
-        horizontal=True,
-        key="secao_presencas"
-    )
+    with st.container(key="seletor_presencas_mobile"):
+        secao_presencas = st.radio(
+            "Visualização",
+            [
+                "✅ Fazer chamada",
+                "📋 Histórico de presenças",
+                "🔄 Reposições",
+                "📅 Ausência futura",
+                "🔎 Mapa de vagas",
+                "⏩ Adiantar aula"
+            ],
+            horizontal=True,
+            key="secao_presencas"
+        )
     # =========================
     # ABA 1 - FAZER CHAMADA
     # =========================
