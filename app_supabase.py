@@ -996,6 +996,21 @@ button[kind="secondary"]:has(p:first-child) {
  [data-testid="stMainBlockContainer"], .block-container {padding-bottom:calc(112px + env(safe-area-inset-bottom, 0px)) !important;}
  hr {margin:.65rem 0 !important;}
 }
+
+@media (max-width: 767px) {
+ .st-key-resumo_presencas_mobile [data-testid="stMetric"] {min-height:58px !important; height:58px !important; padding:.3rem !important;}
+ .st-key-resumo_presencas_mobile [data-testid="stMetricLabel"] {min-height:0 !important;}
+ .st-key-seletor_presencas_mobile [role="radiogroup"] label > div:first-child,
+ [class*="st-key-presenca_"] [role="radiogroup"] label > div:first-child {position:absolute !important; opacity:0 !important; width:1px !important;}
+ .st-key-seletor_presencas_mobile [role="radiogroup"] label {width:100% !important; justify-content:center;}
+ [class*="st-key-presenca_"] [role="radiogroup"] {display:grid !important; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.25rem !important;}
+ [class*="st-key-presenca_"] [role="radiogroup"] label {min-width:0; margin:0 !important; padding:.3rem !important; justify-content:center;}
+ [class*="st-key-presenca_"] [role="radiogroup"] label p {font-size:.72rem !important;}
+ [class*="st-key-presenca_"] [role="radiogroup"] label:nth-child(1):has(input:checked) {background:#DCEFE3 !important; border-color:#74AE87 !important;}
+ [class*="st-key-presenca_"] [role="radiogroup"] label:nth-child(2):has(input:checked) {background:#FBE1E1 !important; border-color:#D48B8B !important;}
+ [class*="st-key-presenca_"] [role="radiogroup"] label:nth-child(3):has(input:checked) {background:#FFF0CE !important; border-color:#D5B66B !important;}
+ [class*="st-key-historico_chamada_aberta_"] button {min-height:34px !important; padding:.25rem !important;}
+}
 </style>
 """, unsafe_allow_html=True)
 logo = Image.open("logo_pilates.png")
@@ -5313,7 +5328,7 @@ elif menu == "✅ Presenças":
     # =========================
     # QUADROS-RESUMO DE PRESENÇAS
     # =========================
-    hoje_quadro_presenca = date.today()
+    hoje_quadro_presenca = datetime.now(ZoneInfo("America/Bahia")).date()
 
     nomes_dias_quadro = {
         0: "Segunda",
@@ -5410,17 +5425,17 @@ elif menu == "✅ Presenças":
         col_pres_1, col_pres_2, col_pres_3 = st.columns(3)
 
         col_pres_1.metric(
-            "📋 Turmas de hoje",
+            "Turmas hoje",
             total_turmas_hoje_quadro
         )
 
         col_pres_2.metric(
-            "✅ Chamadas finalizadas",
+            "Finalizadas",
             total_chamadas_finalizadas_quadro
         )
 
         col_pres_3.metric(
-            "🔄 Reposições pendentes",
+            "Reposições",
             reposicoes_pendentes_quadro
         )
 
@@ -5444,6 +5459,8 @@ elif menu == "✅ Presenças":
                 "⏩ Adiantar aula"
             ],
             horizontal=True,
+            label_visibility="collapsed",
+            format_func=lambda v: "📋 Histórico" if v == "📋 Histórico de presenças" else v,
             key="secao_presencas"
         )
     # =========================
@@ -5463,6 +5480,7 @@ elif menu == "✅ Presenças":
         # =========================
         data_aula = st.date_input(
             "Data da aula",
+            value=hoje_quadro_presenca,
             key="presenca_data"
         )
 
@@ -5595,349 +5613,23 @@ elif menu == "✅ Presenças":
 
                 if chamada_finalizada:
                     turmas_finalizadas.append(turma)
-                else:
+                elif total_esperado > 0:
                     turmas_pendentes.append(turma)
 
             lembrar_boletim_chamada(data_aula, turmas_presenca, turmas_finalizadas)
 
-            # Se a turma aberta já foi finalizada,
-            # fecha automaticamente o formulário.
-            turma_aberta = st.session_state.get(
-                "turma_chamada_aberta"
-            )
-
-            ids_pendentes = [
-                turma[0]
-                for turma in turmas_pendentes
-            ]
-
-            if turma_aberta not in ids_pendentes:
-                st.session_state[
-                    "turma_chamada_aberta"
-                ] = None
-
-            # =========================
-            # CHAMADAS PENDENTES
-            # =========================
-            st.markdown(
-                f"### 🔴 Chamadas pendentes "
-                f"({len(turmas_pendentes)})"
-            )
-
-            if len(turmas_pendentes) == 0:
-                st.success(
-                    "✅ Todas as chamadas deste dia foram finalizadas."
+            ids_pendentes = [turma[0] for turma in turmas_pendentes]
+            st.markdown(f"**Chamadas pendentes ({len(ids_pendentes)})**")
+            if ids_pendentes:
+                rotulos_turmas = {t[0]: f"{t[2]} · {t[1]}" for t in turmas_pendentes}
+                chave_turmas = f"chamada_seletor_{data_aula}_{'_'.join(map(str, ids_pendentes))}"
+                st.session_state["turma_chamada_aberta"] = st.selectbox(
+                    "Horário da turma", ids_pendentes,
+                    format_func=lambda tid: rotulos_turmas[tid], key=chave_turmas
                 )
             else:
-                colunas_chamadas = st.columns(3)
-
-                for indice, turma in enumerate(
-                    turmas_pendentes
-                ):
-                    turma_id = turma[0]
-                    dias_turma = turma[1]
-                    horario_turma = turma[2]
-                    instrutor_turma = (
-                        turma[3]
-                        or "Não informado"
-                    )
-
-                    coluna = colunas_chamadas[
-                        indice % 3
-                    ]
-
-                    with coluna:
-                        with st.container(border=True):
-                            st.markdown(
-                                f"### 🕐 {horario_turma}"
-                            )
-                            st.caption(dias_turma)
-                            st.caption(
-                                f"👨‍🏫 {instrutor_turma}"
-                            )
-                            st.caption(
-                                "🔴 Chamada pendente"
-                            )
-
-                            if st.button(
-                                "Fazer chamada",
-                                key=(
-                                    f"abrir_chamada_"
-                                    f"{turma_id}_"
-                                    f"{data_aula}"
-                                ),
-                                use_container_width=True
-                            ):
-                                st.session_state[
-                                    "turma_chamada_aberta"
-                                ] = turma_id
-                                st.rerun()
-
-            # =========================
-            # CHAMADAS FINALIZADAS
-            # =========================
-            if (
-                "turma_finalizada_detalhes"
-                not in st.session_state
-            ):
-                st.session_state[
-                    "turma_finalizada_detalhes"
-                ] = None
-
-            if len(turmas_finalizadas) > 0:
-                with st.expander(
-                    f"✅ Chamadas finalizadas "
-                    f"({len(turmas_finalizadas)})",
-                    expanded=False
-                ):
-                    for turma in turmas_finalizadas:
-                        turma_id_finalizada = turma[0]
-                        dias_finalizada = turma[1]
-                        horario_finalizada = turma[2]
-
-                        with st.container(border=True):
-                            st.markdown(
-                                f"**🕐 {horario_finalizada}**"
-                            )
-
-                            st.caption(
-                                dias_finalizada
-                            )
-
-                            col_ver, col_excluir = st.columns(2)
-
-                            with col_ver:
-                                if st.button(
-                                    "👁️ Ver informações",
-                                    key=(
-                                        f"ver_chamada_finalizada_"
-                                        f"{turma_id_finalizada}_"
-                                        f"{data_aula}"
-                                    ),
-                                    use_container_width=True
-                                ):
-                                    chave_detalhes = (
-                                        turma_id_finalizada,
-                                        str(data_aula)
-                                    )
-
-                                    if (
-                                        st.session_state[
-                                            "turma_finalizada_detalhes"
-                                        ]
-                                        == chave_detalhes
-                                    ):
-                                        st.session_state[
-                                            "turma_finalizada_detalhes"
-                                        ] = None
-                                    else:
-                                        st.session_state[
-                                            "turma_finalizada_detalhes"
-                                        ] = chave_detalhes
-
-                            chave_exclusao = (
-                                f"confirmar_excluir_chamada_"
-                                f"{turma_id_finalizada}_"
-                                f"{data_aula}"
-                            )
-
-                            with col_excluir:
-                                if st.button(
-                                    "🗑️ Excluir chamada",
-                                    key=(
-                                        f"excluir_chamada_finalizada_"
-                                        f"{turma_id_finalizada}_"
-                                        f"{data_aula}"
-                                    ),
-                                    use_container_width=True
-                                ):
-                                    st.session_state[
-                                        chave_exclusao
-                                    ] = True
-
-                            if st.session_state.get(
-                                chave_exclusao,
-                                False
-                            ):
-                                st.warning(
-                                    "⚠️ Isso excluirá toda a chamada "
-                                    "desta turma nesta data."
-                                )
-
-                                col_confirmar, col_cancelar = (
-                                    st.columns(2)
-                                )
-
-                                with col_confirmar:
-                                    if st.button(
-                                        "✅ Confirmar exclusão",
-                                        key=(
-                                            f"confirmar_exclusao_chamada_"
-                                            f"{turma_id_finalizada}_"
-                                            f"{data_aula}"
-                                        ),
-                                        use_container_width=True
-                                    ):
-                                        # Remove reposições ainda não
-                                        # realizadas que nasceram de
-                                        # faltas justificadas desta chamada.
-                                        cursor.execute("""
-                                            DELETE FROM reposicoes
-                                            WHERE data_falta = ?
-                                            AND status IN (
-                                                'Pendente',
-                                                'Agendada'
-                                            )
-                                            AND aluno_id IN (
-                                                SELECT aluno_id
-                                                FROM presencas
-                                                WHERE turma_id = ?
-                                                AND data = ?
-                                                AND status =
-                                                    'Ausência justificada'
-                                            )
-                                        """, (
-                                            str(data_aula),
-                                            turma_id_finalizada,
-                                            str(data_aula)
-                                        ))
-
-                                        # Exclui todos os registros da
-                                        # chamada desta turma/data.
-                                        cursor.execute("""
-                                            DELETE FROM presencas
-                                            WHERE turma_id = ?
-                                            AND data = ?
-                                        """, (
-                                            turma_id_finalizada,
-                                            str(data_aula)
-                                        ))
-
-                                        conn.commit()
-
-                                        st.session_state.pop(
-                                            chave_exclusao,
-                                            None
-                                        )
-
-                                        st.session_state[
-                                            "turma_finalizada_detalhes"
-                                        ] = None
-
-                                        st.success(
-                                            "✅ Chamada excluída "
-                                            "com sucesso."
-                                        )
-
-                                        st.rerun()
-
-                                with col_cancelar:
-                                    if st.button(
-                                        "Cancelar",
-                                        key=(
-                                            f"cancelar_exclusao_chamada_"
-                                            f"{turma_id_finalizada}_"
-                                            f"{data_aula}"
-                                        ),
-                                        use_container_width=True
-                                    ):
-                                        st.session_state.pop(
-                                            chave_exclusao,
-                                            None
-                                        )
-                                        st.rerun()
-
-                            chave_atual = (
-                                turma_id_finalizada,
-                                str(data_aula)
-                            )
-
-                            if (
-                                st.session_state[
-                                    "turma_finalizada_detalhes"
-                                ]
-                                == chave_atual
-                            ):
-                                cursor.execute("""
-                                    SELECT
-                                        a.nome,
-                                        p.status,
-                                        p.instrutor_aula
-                                    FROM presencas p
-                                    INNER JOIN alunos a
-                                        ON p.aluno_id = a.id
-                                    WHERE p.turma_id = ?
-                                    AND p.data = ?
-                                    ORDER BY a.nome
-                                """, (
-                                    turma_id_finalizada,
-                                    str(data_aula)
-                                ))
-
-                                detalhes_chamada = (
-                                    cursor.fetchall()
-                                )
-
-                                if len(detalhes_chamada) == 0:
-                                    st.caption(
-                                        "Nenhuma informação "
-                                        "encontrada."
-                                    )
-
-                                else:
-                                    instrutores_chamada = []
-
-                                    for detalhe in detalhes_chamada:
-                                        instrutor_registro = (
-                                            detalhe[3]
-                                            or "Não informado"
-                                        )
-
-                                        if (
-                                            instrutor_registro
-                                            not in instrutores_chamada
-                                        ):
-                                            instrutores_chamada.append(
-                                                instrutor_registro
-                                            )
-
-                                    st.caption(
-                                        "👨‍🏫 Instrutor: "
-                                        + ", ".join(
-                                            instrutores_chamada
-                                        )
-                                    )
-
-                                    st.markdown(
-                                        "**Alunos:**"
-                                    )
-
-                                    for detalhe in detalhes_chamada:
-                                        aluno_id_detalhe = detalhe[0]
-                                        nome_aluno = detalhe[1]
-                                        status_aluno = detalhe[2]
-
-                                        col_nome_det, col_status_det = (
-                                            st.columns([2, 1])
-                                        )
-
-                                        if col_nome_det.button(
-                                            f"👤 {nome_aluno}",
-                                            key=(
-                                                f"historico_chamada_"
-                                                f"{aluno_id_detalhe}_"
-                                                f"{turma_id_finalizada}_"
-                                                f"{data_aula}"
-                                            ),
-                                            use_container_width=True
-                                        ):
-                                            abrir_historico_aluno(
-                                                aluno_id_detalhe
-                                            )
-
-                                        col_status_det.write(
-                                            status_aluno
-                                        )
+                st.session_state["turma_chamada_aberta"] = None
+                st.success("Todas as chamadas deste dia foram finalizadas.")
 
             turma_id_presenca = st.session_state.get(
                 "turma_chamada_aberta"
@@ -6139,6 +5831,8 @@ elif menu == "✅ Presenças":
                                     "Ausência justificada"
                                 ],
                                 horizontal=True,
+                                label_visibility="collapsed",
+                                format_func=lambda v: "Justificada" if v == "Ausência justificada" else v,
                                 key=(
                                     f"presenca_"
                                     f"{turma_id_presenca}_"
@@ -6556,6 +6250,273 @@ elif menu == "✅ Presenças":
                             )
 
                             st.rerun()
+
+            # =========================
+            # CHAMADAS FINALIZADAS
+            # =========================
+            if (
+                "turma_finalizada_detalhes"
+                not in st.session_state
+            ):
+                st.session_state[
+                    "turma_finalizada_detalhes"
+                ] = None
+
+            if len(turmas_finalizadas) > 0:
+                with st.expander(
+                    f"✅ Chamadas finalizadas "
+                    f"({len(turmas_finalizadas)})",
+                    expanded=False
+                ):
+                    for turma in turmas_finalizadas:
+                        turma_id_finalizada = turma[0]
+                        dias_finalizada = turma[1]
+                        horario_finalizada = turma[2]
+
+                        with st.container(border=True):
+                            st.markdown(
+                                f"**🕐 {horario_finalizada}**"
+                            )
+
+                            st.caption(
+                                dias_finalizada
+                            )
+
+                            col_ver, col_excluir = st.columns(2)
+
+                            with col_ver:
+                                if st.button(
+                                    "👁️ Ver informações",
+                                    key=(
+                                        f"ver_chamada_finalizada_"
+                                        f"{turma_id_finalizada}_"
+                                        f"{data_aula}"
+                                    ),
+                                    use_container_width=True
+                                ):
+                                    chave_detalhes = (
+                                        turma_id_finalizada,
+                                        str(data_aula)
+                                    )
+
+                                    if (
+                                        st.session_state[
+                                            "turma_finalizada_detalhes"
+                                        ]
+                                        == chave_detalhes
+                                    ):
+                                        st.session_state[
+                                            "turma_finalizada_detalhes"
+                                        ] = None
+                                    else:
+                                        st.session_state[
+                                            "turma_finalizada_detalhes"
+                                        ] = chave_detalhes
+
+                            chave_exclusao = (
+                                f"confirmar_excluir_chamada_"
+                                f"{turma_id_finalizada}_"
+                                f"{data_aula}"
+                            )
+
+                            with col_excluir:
+                                if st.button(
+                                    "🗑️ Excluir chamada",
+                                    key=(
+                                        f"excluir_chamada_finalizada_"
+                                        f"{turma_id_finalizada}_"
+                                        f"{data_aula}"
+                                    ),
+                                    use_container_width=True
+                                ):
+                                    st.session_state[
+                                        chave_exclusao
+                                    ] = True
+
+                            if st.session_state.get(
+                                chave_exclusao,
+                                False
+                            ):
+                                st.warning(
+                                    "⚠️ Isso excluirá toda a chamada "
+                                    "desta turma nesta data."
+                                )
+
+                                col_confirmar, col_cancelar = (
+                                    st.columns(2)
+                                )
+
+                                with col_confirmar:
+                                    if st.button(
+                                        "✅ Confirmar exclusão",
+                                        key=(
+                                            f"confirmar_exclusao_chamada_"
+                                            f"{turma_id_finalizada}_"
+                                            f"{data_aula}"
+                                        ),
+                                        use_container_width=True
+                                    ):
+                                        # Remove reposições ainda não
+                                        # realizadas que nasceram de
+                                        # faltas justificadas desta chamada.
+                                        cursor.execute("""
+                                            DELETE FROM reposicoes
+                                            WHERE data_falta = ?
+                                            AND status IN (
+                                                'Pendente',
+                                                'Agendada'
+                                            )
+                                            AND aluno_id IN (
+                                                SELECT aluno_id
+                                                FROM presencas
+                                                WHERE turma_id = ?
+                                                AND data = ?
+                                                AND status =
+                                                    'Ausência justificada'
+                                            )
+                                        """, (
+                                            str(data_aula),
+                                            turma_id_finalizada,
+                                            str(data_aula)
+                                        ))
+
+                                        # Exclui todos os registros da
+                                        # chamada desta turma/data.
+                                        cursor.execute("""
+                                            DELETE FROM presencas
+                                            WHERE turma_id = ?
+                                            AND data = ?
+                                        """, (
+                                            turma_id_finalizada,
+                                            str(data_aula)
+                                        ))
+
+                                        conn.commit()
+
+                                        st.session_state.pop(
+                                            chave_exclusao,
+                                            None
+                                        )
+
+                                        st.session_state[
+                                            "turma_finalizada_detalhes"
+                                        ] = None
+
+                                        st.success(
+                                            "✅ Chamada excluída "
+                                            "com sucesso."
+                                        )
+
+                                        st.rerun()
+
+                                with col_cancelar:
+                                    if st.button(
+                                        "Cancelar",
+                                        key=(
+                                            f"cancelar_exclusao_chamada_"
+                                            f"{turma_id_finalizada}_"
+                                            f"{data_aula}"
+                                        ),
+                                        use_container_width=True
+                                    ):
+                                        st.session_state.pop(
+                                            chave_exclusao,
+                                            None
+                                        )
+                                        st.rerun()
+
+                            chave_atual = (
+                                turma_id_finalizada,
+                                str(data_aula)
+                            )
+
+                            if (
+                                st.session_state[
+                                    "turma_finalizada_detalhes"
+                                ]
+                                == chave_atual
+                            ):
+                                cursor.execute("""
+                                    SELECT
+                                        a.nome,
+                                        p.status,
+                                        p.instrutor_aula
+                                    FROM presencas p
+                                    INNER JOIN alunos a
+                                        ON p.aluno_id = a.id
+                                    WHERE p.turma_id = ?
+                                    AND p.data = ?
+                                    ORDER BY a.nome
+                                """, (
+                                    turma_id_finalizada,
+                                    str(data_aula)
+                                ))
+
+                                detalhes_chamada = (
+                                    cursor.fetchall()
+                                )
+
+                                if len(detalhes_chamada) == 0:
+                                    st.caption(
+                                        "Nenhuma informação "
+                                        "encontrada."
+                                    )
+
+                                else:
+                                    instrutores_chamada = []
+
+                                    for detalhe in detalhes_chamada:
+                                        instrutor_registro = (
+                                            detalhe[3]
+                                            or "Não informado"
+                                        )
+
+                                        if (
+                                            instrutor_registro
+                                            not in instrutores_chamada
+                                        ):
+                                            instrutores_chamada.append(
+                                                instrutor_registro
+                                            )
+
+                                    st.caption(
+                                        "👨‍🏫 Instrutor: "
+                                        + ", ".join(
+                                            instrutores_chamada
+                                        )
+                                    )
+
+                                    st.markdown(
+                                        "**Alunos:**"
+                                    )
+
+                                    for detalhe in detalhes_chamada:
+                                        aluno_id_detalhe = detalhe[0]
+                                        nome_aluno = detalhe[1]
+                                        status_aluno = detalhe[2]
+
+                                        col_nome_det, col_status_det = (
+                                            st.columns([2, 1])
+                                        )
+
+                                        if col_nome_det.button(
+                                            f"👤 {nome_aluno}",
+                                            key=(
+                                                f"historico_chamada_"
+                                                f"{aluno_id_detalhe}_"
+                                                f"{turma_id_finalizada}_"
+                                                f"{data_aula}"
+                                            ),
+                                            use_container_width=True
+                                        ):
+                                            abrir_historico_aluno(
+                                                aluno_id_detalhe
+                                            )
+
+                                        col_status_det.write(
+                                            status_aluno
+                                        )
+
 
     # =========================
     # ABA 2 - HISTÓRICO
