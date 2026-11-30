@@ -1019,6 +1019,24 @@ button[kind="secondary"]:has(p:first-child) {
  [class*="st-key-presenca_"] [role="radiogroup"] label:nth-child(3):has(input:checked) {background:#FFF0CE !important; border-color:#D5B66B !important;}
  [class*="st-key-historico_chamada_aberta_"] button {min-height:34px !important; padding:.25rem !important;}
 }
+
+@media (max-width: 767px) {
+ .st-key-resumo_presencas_mobile [data-testid="stMetric"] {height:64px !important; min-height:64px !important; padding:6px !important;}
+ .st-key-resumo_presencas_mobile [data-testid="stMetricLabel"] p {font-size:.7rem !important; line-height:1.15 !important;}
+ .st-key-resumo_presencas_mobile [data-testid="stMetricValue"] {font-size:1.3rem !important;}
+ .st-key-seletor_presencas_mobile label:has(input), [class*="st-key-presenca_"] label:has(input) {position:relative !important; min-height:36px !important; box-sizing:border-box !important;}
+ .st-key-seletor_presencas_mobile label:has(input) > div:first-of-type, [class*="st-key-presenca_"] label:has(input) > div:first-of-type {position:absolute !important; opacity:0 !important; width:1px !important; height:1px !important; overflow:hidden !important;}
+ .st-key-seletor_presencas_mobile label:has(input:checked) {background:#193650 !important; border-color:#193650 !important;}
+ .st-key-seletor_presencas_mobile label:has(input:checked) p {color:white !important;}
+ [class*="st-key-presenca_"] [role="radiogroup"] {display:grid !important; width:100% !important; grid-template-columns:repeat(3,minmax(0,1fr)) !important; gap:4px !important;}
+ [class*="st-key-presenca_"] [role="radiogroup"] label {width:100% !important; justify-content:center !important; padding:5px 2px !important;}
+ [class*="st-key-presenca_"] label:nth-child(1):has(input:checked) p {color:#237443 !important;}
+ [class*="st-key-presenca_"] label:nth-child(2):has(input:checked) p {color:#A92D36 !important;}
+ [class*="st-key-presenca_"] label:nth-child(3):has(input:checked) p {color:#896010 !important;}
+ [class*="st-key-historico_chamada_aberta_"] button {min-height:32px !important; padding:4px !important; box-shadow:none !important;}
+ [class*="st-key-historico_chamada_aberta_"] button p {font-size:.76rem !important; white-space:normal !important;}
+ [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] [class*="st-key-historico_chamada_aberta_"]) {gap:.35rem !important;}
+}
 </style>
 """, unsafe_allow_html=True)
 logo = Image.open("logo_pilates.png")
@@ -5497,7 +5515,8 @@ elif menu == "✅ Presenças":
         data_aula = st.date_input(
             "Data da aula",
             value=hoje_quadro_presenca,
-            key="presenca_data"
+            key="presenca_data_bahia_v11",
+            format="DD/MM/YYYY"
         )
 
         dia_semana_numero = data_aula.weekday()
@@ -5663,14 +5682,6 @@ elif menu == "✅ Presenças":
                         break
 
                 if turma_selecionada:
-                    st.divider()
-
-                    st.markdown(
-                        f"## 🕐 {turma_selecionada[2]}"
-                    )
-                    st.caption(
-                        turma_selecionada[1]
-                    )
 
                     instrutor_padrao = (
                         turma_selecionada[3]
@@ -5815,7 +5826,7 @@ elif menu == "✅ Presenças":
                             "nessa turma."
                         )
                     else:
-                        st.subheader("Alunos")
+                        st.markdown("**Alunos**")
 
                         presencas_marcadas = []
 
