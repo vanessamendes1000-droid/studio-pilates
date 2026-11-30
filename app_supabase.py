@@ -8,6 +8,9 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 import unicodedata
 import re
+import hashlib
+import hmac
+import secrets
 
 # Pasta onde está o app_supabase.py
 PASTA_APP = Path(__file__).resolve().parent
@@ -20,7 +23,7 @@ with open(CAMINHO_SECRETS, "rb") as arquivo:
     dados_secrets = tomllib.load(arquivo)
 
 postgres = dados_secrets["postgres"]
-print("USUARIO LIDO:", postgres["user"])
+
 
 # Conexão segura com o Supabase
 CAMINHO_CERTIFICADO = PASTA_APP / "prod-ca-2021.crt"
@@ -143,55 +146,6 @@ class CursorCompat:
 
 cursor = CursorCompat(conn)
 
-# =========================
-# TRANCAMENTOS DE MATRÍCULA
-# =========================
-cursor.execute("""
-    CREATE TABLE IF NOT EXISTS trancamentos_matricula
-    (
-        id SERIAL PRIMARY KEY,
-        aluno_id INTEGER NOT NULL,
-        turma_id INTEGER NOT NULL,
-        data_inicio DATE NOT NULL,
-        data_fim_prevista DATE,
-        garantia_ate DATE NOT NULL,
-        vaga_mantida_ate DATE,
-        status TEXT NOT NULL DEFAULT 'Ativo',
-        data_destrancamento DATE,
-        observacao TEXT,
-        criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    )
-""")
-
-# Ao chegar ao fim informado, o aluno volta automaticamente.
-cursor.execute("""
-    UPDATE trancamentos_matricula
-    SET status = 'Encerrado'
-    WHERE status = 'Ativo'
-    AND data_fim_prevista IS NOT NULL
-    AND data_fim_prevista < CURRENT_DATE
-""")
-
-
-# =========================
-# ANTECIPAÇÕES DE AULA
-# =========================
-cursor.execute("""
-    CREATE TABLE IF NOT EXISTS antecipacoes_aulas
-    (
-        id SERIAL PRIMARY KEY,
-        aluno_id INTEGER NOT NULL,
-        turma_original_id INTEGER NOT NULL,
-        data_original DATE NOT NULL,
-        turma_antecipada_id INTEGER NOT NULL,
-        data_antecipada DATE NOT NULL,
-        status TEXT NOT NULL DEFAULT 'Agendada',
-        observacao TEXT,
-        criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    )
-""")
-
-
 st.set_page_config(
     page_title="Studio de Pilates",
     page_icon="🧘",
@@ -201,9 +155,38 @@ st.set_page_config(
 # LOGIN
 # =========================
 
-if "logado" not in st.session_state:
-    st.session_state.logado = False
+cursor.execute("""CREATE TABLE IF NOT EXISTS gestao_usuarios (
+    id SERIAL PRIMARY KEY, login TEXT UNIQUE NOT NULL, nome TEXT NOT NULL,
+    senha_hash TEXT NOT NULL, perfil TEXT NOT NULL CHECK (perfil IN ('admin','auxiliar','instrutor')),
+    ativo BOOLEAN NOT NULL DEFAULT TRUE, versao INTEGER NOT NULL DEFAULT 1,
+    instrutor_nome TEXT, criado_em TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+)""")
 
+def hash_senha(senha):
+    sal = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac('sha256', senha.encode(), bytes.fromhex(sal), 600000).hex()
+    return sal + ':' + digest
+
+def verificar_senha(senha, registro):
+    try:
+        sal, esperado = registro.split(':', 1)
+        calculado = hashlib.pbkdf2_hmac('sha256', senha.encode(), bytes.fromhex(sal), 600000).hex()
+        return hmac.compare_digest(calculado, esperado)
+    except (ValueError, AttributeError):
+        return False
+
+def usuario_atual():
+    uid = st.session_state.get('gestao_uid')
+    if not uid:
+        return None
+    cursor.execute('SELECT id, login, nome, perfil, ativo, versao, instrutor_nome FROM gestao_usuarios WHERE id=?', (uid,))
+    u = cursor.fetchone()
+    if u and u[4] and u[5] == st.session_state.get('gestao_versao'):
+        return u
+    return None
+
+usuario = usuario_atual()
+st.session_state.logado = bool(usuario)
 if not st.session_state.logado:
 
     st.markdown(
@@ -368,18 +351,24 @@ if not st.session_state.logado:
             use_container_width=True,
             key="botao_entrar"
         ):
-            if (
-                usuario_digitado
-                == st.secrets["auth"]["usuario"]
-                and senha_digitada
-                == st.secrets["auth"]["senha"]
-            ):
-                st.session_state.logado = True
+            login = usuario_digitado.strip().lower()
+            cursor.execute('SELECT id, senha_hash, ativo, versao FROM gestao_usuarios WHERE login=?', (login,))
+            conta = cursor.fetchone()
+            if not conta:
+                cursor.execute('SELECT COUNT(*) FROM gestao_usuarios')
+                vazio = cursor.fetchone()[0] == 0
+                if vazio and hmac.compare_digest(usuario_digitado.encode(), str(st.secrets['auth']['usuario']).encode()) and hmac.compare_digest(senha_digitada.encode(), str(st.secrets['auth']['senha']).encode()):
+                    cursor.execute("INSERT INTO gestao_usuarios (login,nome,senha_hash,perfil) VALUES (?,?,?,'admin') ON CONFLICT (login) DO NOTHING", (login, 'Administrador inicial', hash_senha(senha_digitada)))
+                    cursor.execute('SELECT id, senha_hash, ativo, versao FROM gestao_usuarios WHERE login=?', (login,))
+                    conta = cursor.fetchone()
+            if conta and conta[2] and verificar_senha(senha_digitada, conta[1]):
+                conn.close()
+                st.session_state.clear()
+                st.session_state.gestao_uid = conta[0]
+                st.session_state.gestao_versao = conta[3]
                 st.rerun()
             else:
-                st.error(
-                    "Usuário ou senha incorretos."
-                )
+                st.error('Usuário ou senha incorretos.')
 
         st.markdown(
             "</div>",
@@ -414,6 +403,59 @@ if not st.session_state.logado:
         )
 
     st.stop()
+perfil = usuario[3]
+if perfil != "instrutor":
+    cursor.execute("CREATE TABLE IF NOT EXISTS ausencias_futuras (id SERIAL PRIMARY KEY, aluno_id INTEGER NOT NULL, turma_id INTEGER NOT NULL, data DATE NOT NULL, observacao TEXT, criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(aluno_id,data))")
+    # =========================
+    # TRANCAMENTOS DE MATRÍCULA
+    # =========================
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS trancamentos_matricula
+        (
+            id SERIAL PRIMARY KEY,
+            aluno_id INTEGER NOT NULL,
+            turma_id INTEGER NOT NULL,
+            data_inicio DATE NOT NULL,
+            data_fim_prevista DATE,
+            garantia_ate DATE NOT NULL,
+            vaga_mantida_ate DATE,
+            status TEXT NOT NULL DEFAULT 'Ativo',
+            data_destrancamento DATE,
+            observacao TEXT,
+            criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    # Ao chegar ao fim informado, o aluno volta automaticamente.
+    cursor.execute("""
+        UPDATE trancamentos_matricula
+        SET status = 'Encerrado'
+        WHERE status = 'Ativo'
+        AND data_fim_prevista IS NOT NULL
+        AND data_fim_prevista < CURRENT_DATE
+    """)
+
+
+    # =========================
+    # ANTECIPAÇÕES DE AULA
+    # =========================
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS antecipacoes_aulas
+        (
+            id SERIAL PRIMARY KEY,
+            aluno_id INTEGER NOT NULL,
+            turma_original_id INTEGER NOT NULL,
+            data_original DATE NOT NULL,
+            turma_antecipada_id INTEGER NOT NULL,
+            data_antecipada DATE NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Agendada',
+            observacao TEXT,
+            criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+
+
 st.markdown("""
 <style>
 
@@ -1030,6 +1072,7 @@ if "menu_ativo" not in st.session_state:
 
 opcoes_menu = [
     "🏠 Início",
+    "📝 Anotações",
     "👥 Alunos",
     "📅 Turmas",
     "✅ Presenças",
@@ -1041,8 +1084,21 @@ opcoes_menu = [
     "📊 Relatórios"
 ]
 
+if perfil == 'admin':
+    opcoes_menu.append('⚙️ Gerenciar usuários')
+elif perfil == 'instrutor':
+    opcoes_menu = ['🏠 Início','📝 Anotações','📅 Turmas','✅ Presenças','📋 Boletim do instrutor']
+if st.session_state.menu_ativo not in opcoes_menu:
+    st.session_state.menu_ativo = '🏠 Início'
+st.sidebar.caption(f'{usuario[2]} · {perfil}')
+if st.sidebar.button('Sair', key='gestao_sair'):
+    conn.close()
+    st.session_state.clear()
+    st.rerun()
+
 def trocar_menu(opcao):
-    st.session_state.menu_ativo = opcao
+    if opcao in opcoes_menu:
+        st.session_state.menu_ativo = opcao
 
 
 for opcao in opcoes_menu:
@@ -1143,6 +1199,9 @@ def preparar_boletins():
 
 
 def salvar_tarefa_boletim(data_b, campo, chave):
+    u = usuario_atual()
+    if not u or u[3] == "instrutor":
+        return
     # Somente nomes de colunas definidos pelo aplicativo.
     if campo not in ("chamadas", "folhas", "fotos", "arquivo"):
         return
@@ -1202,8 +1261,408 @@ def lembrar_boletim_chamada(data_aula, turmas_presenca, turmas_finalizadas):
         st.info("📋 Chamadas do José Mário finalizadas. Confira, fotografe, grampeie e arquive o boletim físico. Marque a conferência na tela Início.")
 
 
-if menu == "🏠 Início":
+def preparar_anotacoes_recepcao():
+    if perfil == "instrutor":
+        return
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS anotacoes_recepcao (
+            id SERIAL PRIMARY KEY,
+            titulo TEXT NOT NULL,
+            mensagem TEXT NOT NULL,
+            data_aviso DATE NOT NULL,
+            urgente BOOLEAN NOT NULL DEFAULT FALSE,
+            concluida BOOLEAN NOT NULL DEFAULT FALSE,
+            criado_em TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            concluida_em TIMESTAMPTZ
+        )
+    """)
+
+    cursor.execute("ALTER TABLE anotacoes_recepcao ADD COLUMN IF NOT EXISTS autor_id INTEGER")
+    cursor.execute("ALTER TABLE anotacoes_recepcao ADD COLUMN IF NOT EXISTS autor_nome TEXT")
+
+
+if perfil != 'instrutor':
+    preparar_anotacoes_recepcao()
+
+if menu == '⚙️ Gerenciar usuários' and perfil == 'admin':
+    st.title('Gerenciar usuários')
+    st.caption('Crie contas individuais. Não compartilhe senhas. Alterações de acesso encerram as sessões anteriores no próximo acesso.')
+    cursor.execute('SELECT nome FROM instrutores ORDER BY nome')
+    nomes_instrutores = [r[0] for r in cursor.fetchall()]
+    with st.expander('Nova conta', expanded=True):
+        with st.form('gestao_nova_conta'):
+            nome_novo = st.text_input('Nome')
+            login_novo = st.text_input('Usuário')
+            senha_nova = st.text_input('Senha inicial (mínimo 12 caracteres)', type='password')
+            perfil_novo = st.selectbox('Perfil', ['admin','auxiliar','instrutor'])
+            vinculo_novo = st.selectbox('Instrutor vinculado (somente para perfil instrutor)', [None]+nomes_instrutores)
+            criar = st.form_submit_button('Criar usuário')
+        if criar:
+            login_novo = login_novo.strip().lower()
+            if not nome_novo.strip() or not re.fullmatch(r'[a-z0-9_.-]{3,60}', login_novo) or len(senha_nova)<12 or (perfil_novo=='instrutor' and not vinculo_novo):
+                st.error('Confira nome, usuário, senha e vínculo do instrutor.')
+            else:
+                cursor.execute('INSERT INTO gestao_usuarios (login,nome,senha_hash,perfil,instrutor_nome) VALUES (?,?,?,?,?) ON CONFLICT (login) DO NOTHING RETURNING id', (login_novo,nome_novo.strip(),hash_senha(senha_nova),perfil_novo,vinculo_novo if perfil_novo=='instrutor' else None))
+                if cursor.fetchone(): st.success('Conta criada.')
+                else: st.warning('Usuário já existe.')
+    cursor.execute('SELECT id,login,nome,perfil,ativo,instrutor_nome FROM gestao_usuarios ORDER BY nome')
+    for uid, login, nome, papel, ativo, vinculo in cursor.fetchall():
+        with st.expander(f'{nome} · {login} · {papel}'):
+            with st.form(f'gestao_editar_{uid}'):
+                nome_edit = st.text_input('Nome', value=nome)
+                papel_edit = st.selectbox('Perfil', ['admin','auxiliar','instrutor'], index=['admin','auxiliar','instrutor'].index(papel), disabled=uid==usuario[0])
+                ativo_edit = st.checkbox('Acesso ativo', value=ativo, disabled=uid==usuario[0])
+                vinculos = [None]+nomes_instrutores
+                vinculo_edit = st.selectbox('Instrutor vinculado', vinculos, index=vinculos.index(vinculo) if vinculo in vinculos else 0)
+                senha_edit = st.text_input('Nova senha (deixe vazia para manter)', type='password')
+                salvar = st.form_submit_button('Salvar alterações')
+            if salvar:
+                if not nome_edit.strip() or (senha_edit and len(senha_edit)<12) or (papel_edit=='instrutor' and not vinculo_edit):
+                    st.error('Confira os campos.')
+                else:
+                    if uid==usuario[0]: papel_edit, ativo_edit = 'admin', True
+                    cursor.execute('UPDATE gestao_usuarios SET nome=?, perfil=?, ativo=?, instrutor_nome=?, versao=versao+1 WHERE id=?', (nome_edit.strip(),papel_edit,ativo_edit,vinculo_edit if papel_edit=='instrutor' else None,uid))
+                    if senha_edit:
+                        cursor.execute('UPDATE gestao_usuarios SET senha_hash=? WHERE id=?', (hash_senha(senha_edit),uid))
+                    if uid==usuario[0]: st.session_state.gestao_versao=usuario[5]+1
+                    st.rerun()
+elif perfil == 'instrutor' and menu == '🏠 Início':
+    st.title('Início')
+    st.write(f'Bem-vindo, {usuario[2]}.')
+    st.caption('Consulte as turmas, presenças, reposições e seu boletim. Use Anotações para falar com a recepção.')
+elif perfil == 'instrutor' and menu == '📅 Turmas':
+    st.title('Turmas — consulta')
+    cursor.execute('SELECT id,dias,horario,instrutor,limite_alunos FROM turmas ORDER BY dias,horario')
+    for tid,dias,hora,inst,limite in cursor.fetchall():
+        with st.expander(f'{dias} · {hora} · {inst}'):
+            cursor.execute('SELECT nome FROM alunos WHERE turma_id=? ORDER BY nome',(tid,))
+            nomes=cursor.fetchall()
+            st.caption(f'{len(nomes)}/{limite} alunos')
+            for (nome,) in nomes: st.text(nome)
+elif perfil == 'instrutor' and menu == '📋 Boletim do instrutor':
+    st.title('Meu boletim — consulta')
+    st.caption('Valores provisórios, sujeitos à conferência da recepção.')
+    hoje_i=datetime.now(ZoneInfo('America/Bahia')).date()
+    di=st.date_input('Início',hoje_i.replace(day=1)); df=st.date_input('Fim',hoje_i)
+    if not usuario[6]: st.warning('Peça à administração para vincular seu cadastro de instrutor.')
+    elif di<=df:
+        cursor.execute("SELECT p.data,a.nome,p.status,t.horario FROM presencas p JOIN alunos a ON a.id=p.aluno_id JOIN turmas t ON t.id=p.turma_id WHERE p.instrutor_aula=? AND p.data BETWEEN ? AND ? ORDER BY p.data,t.horario,a.nome",(usuario[6],str(di),str(df)))
+        linhas=cursor.fetchall()
+        pagas=sum(r[2] in ('Presente','Falta','Reposição','Antecipação') for r in linhas)
+        st.metric('Aulas remuneradas',pagas)
+        if instrutor_jose_mario(usuario[6]): st.metric('Total estimado',f'R$ {pagas*938/100:.2f}')
+        st.table([{'Data':str(r[0]),'Aluno':r[1],'Status':r[2],'Horário':r[3]} for r in linhas])
+elif perfil == 'instrutor' and menu == '✅ Presenças':
+    st.title('Presenças — consulta')
+    secao = st.radio('Consultar',['Histórico de presenças','Reposições','Mapa de vagas'],horizontal=True)
+    if secao == 'Histórico de presenças':
+        hoje_i=datetime.now(ZoneInfo('America/Bahia')).date()
+        di=st.date_input('Início',hoje_i.replace(day=1)); df=st.date_input('Fim',hoje_i)
+        if di<=df:
+            cursor.execute('SELECT p.data,a.nome,t.dias,t.horario,p.status,p.instrutor_aula FROM presencas p JOIN alunos a ON a.id=p.aluno_id JOIN turmas t ON t.id=p.turma_id WHERE p.data BETWEEN ? AND ? ORDER BY p.data DESC,t.horario,a.nome',(str(di),str(df)))
+            st.table([dict(zip(['Data','Aluno','Turma','Horário','Status','Instrutor'],r)) for r in cursor.fetchall()])
+    elif secao == 'Reposições':
+        filtro=st.selectbox('Situação',['Todas','Pendente','Agendada','Realizada'])
+        cursor.execute('SELECT a.nome,r.data_falta,r.data_reposicao,r.status,t.horario FROM reposicoes r JOIN alunos a ON a.id=r.aluno_id LEFT JOIN turmas t ON t.id=r.turma_reposicao_id ORDER BY r.data_falta DESC')
+        st.table([dict(zip(['Aluno','Falta','Reposição','Status','Horário'],r)) for r in cursor.fetchall() if filtro=='Todas' or r[3]==filtro])
+    else:
+        st.subheader("🔎 Mapa de vagas para reposição")
+
+        st.caption(
+            "Consulte rapidamente os horários com encaixe disponível. "
+            "O cálculo considera vagas fixas, ausências futuras já registradas, "
+            "trancamentos e reposições já agendadas."
+        )
+
+        col_filtro_1, col_filtro_2 = st.columns([1, 2])
+
+        with col_filtro_1:
+            horizonte_vagas = st.selectbox(
+                "Mostrar próximos",
+                [7, 14, 30],
+                index=1,
+                format_func=lambda x: f"{x} dias",
+                key="horizonte_mapa_vagas"
+            )
+
+        inicio_mapa_vagas = date.today()
+
+        fim_mapa_vagas = (
+            inicio_mapa_vagas
+            + timedelta(days=horizonte_vagas - 1)
+        )
+
+        cursor.execute("""
+            SELECT
+                t.id,
+                t.dias,
+                t.horario,
+                t.instrutor,
+                COALESCE(t.limite_alunos, 4),
+                COUNT(a.id) AS total_fixos
+            FROM turmas t
+            LEFT JOIN alunos a
+                ON a.turma_id = t.id
+            GROUP BY
+                t.id,
+                t.dias,
+                t.horario,
+                t.instrutor,
+                t.limite_alunos
+            ORDER BY t.horario
+        """)
+
+        turmas_mapa_vagas = cursor.fetchall()
+
+        cursor.execute("""
+            SELECT
+                turma_id,
+                data,
+                COUNT(*)
+            FROM ausencias_futuras
+            WHERE data BETWEEN ? AND ?
+            GROUP BY turma_id, data
+        """, (
+            str(inicio_mapa_vagas),
+            str(fim_mapa_vagas)
+        ))
+
+        ausencias_por_turma_data = {
+            (r[0], str(r[1])[:10]): (r[2] or 0)
+            for r in cursor.fetchall()
+        }
+
+        # Trancamentos também liberam a vaga temporariamente.
+        cursor.execute("""
+            SELECT
+                aluno_id,
+                turma_id,
+                data_inicio,
+                data_fim_prevista
+            FROM trancamentos_matricula
+            WHERE status = 'Ativo'
+            AND data_inicio <= ?
+            AND (
+                data_fim_prevista IS NULL
+                OR data_fim_prevista >= ?
+            )
+        """, (
+            str(fim_mapa_vagas),
+            str(inicio_mapa_vagas)
+        ))
+
+        trancamentos_mapa_vagas = cursor.fetchall()
+
+        cursor.execute("""
+            SELECT
+                turma_reposicao_id,
+                data_reposicao,
+                COUNT(*)
+            FROM reposicoes
+            WHERE status = 'Agendada'
+            AND data_reposicao BETWEEN ? AND ?
+            AND turma_reposicao_id IS NOT NULL
+            GROUP BY turma_reposicao_id, data_reposicao
+        """, (
+            str(inicio_mapa_vagas),
+            str(fim_mapa_vagas)
+        ))
+
+        reposicoes_por_turma_data = {
+            (r[0], str(r[1])[:10]): (r[2] or 0)
+            for r in cursor.fetchall()
+        }
+
+        # Antecipações já agendadas também ocupam vaga.
+        cursor.execute("""
+            SELECT
+                turma_antecipada_id,
+                data_antecipada,
+                COUNT(*)
+            FROM antecipacoes_aulas
+            WHERE status = 'Agendada'
+            AND data_antecipada BETWEEN ? AND ?
+            GROUP BY turma_antecipada_id, data_antecipada
+        """, (
+            str(inicio_mapa_vagas),
+            str(fim_mapa_vagas)
+        ))
+
+        antecipacoes_por_turma_data = {
+            (r[0], str(r[1])[:10]): (r[2] or 0)
+            for r in cursor.fetchall()
+        }
+
+        cursor.execute("""
+            SELECT data
+            FROM dias_sem_aula
+            WHERE data BETWEEN ? AND ?
+        """, (
+            str(inicio_mapa_vagas),
+            str(fim_mapa_vagas)
+        ))
+
+        dias_sem_aula_mapa = {
+            str(r[0])[:10]
+            for r in cursor.fetchall()
+        }
+
+        disponibilidade_por_data = {}
+        total_encaixes_disponiveis = 0
+
+        data_mapa = inicio_mapa_vagas
+
+        while data_mapa <= fim_mapa_vagas:
+            chave_data = str(data_mapa)
+
+            if chave_data not in dias_sem_aula_mapa:
+                vagas_do_dia = []
+
+                for turma_mapa in turmas_mapa_vagas:
+                    if (
+                        data_mapa.weekday()
+                        not in obter_dias_semana(
+                            turma_mapa[1]
+                        )
+                    ):
+                        continue
+
+                    turma_id_mapa = turma_mapa[0]
+                    limite_mapa = int(
+                        turma_mapa[4] or 4
+                    )
+                    fixos_mapa = int(
+                        turma_mapa[5] or 0
+                    )
+
+                    liberadas_mapa = int(
+                        ausencias_por_turma_data.get(
+                            (
+                                turma_id_mapa,
+                                chave_data
+                            ),
+                            0
+                        )
+                    )
+
+                    alunos_trancados_data = set()
+
+                    for trancamento_mapa in (
+                        trancamentos_mapa_vagas
+                    ):
+                        if (
+                            trancamento_mapa[1]
+                            != turma_id_mapa
+                        ):
+                            continue
+
+                        inicio_trancamento_mapa = (
+                            trancamento_mapa[2]
+                        )
+
+                        fim_trancamento_mapa = (
+                            trancamento_mapa[3]
+                        )
+
+                        if (
+                            data_mapa
+                            >= inicio_trancamento_mapa
+                            and (
+                                fim_trancamento_mapa
+                                is None
+                                or data_mapa
+                                <= fim_trancamento_mapa
+                            )
+                        ):
+                            alunos_trancados_data.add(
+                                trancamento_mapa[0]
+                            )
+
+                    liberadas_mapa += len(
+                        alunos_trancados_data
+                    )
+
+                    repos_agendadas_mapa = int(
+                        reposicoes_por_turma_data.get(
+                            (
+                                turma_id_mapa,
+                                chave_data
+                            ),
+                            0
+                        )
+                    )
+
+                    antecipacoes_agendadas_mapa = int(
+                        antecipacoes_por_turma_data.get(
+                            (
+                                turma_id_mapa,
+                                chave_data
+                            ),
+                            0
+                        )
+                    )
+
+                    fixos_presentes_estimados = max(
+                        fixos_mapa - liberadas_mapa,
+                        0
+                    )
+
+                    ocupacao_estimada = (
+                        fixos_presentes_estimados
+                        + repos_agendadas_mapa
+                        + antecipacoes_agendadas_mapa
+                    )
+
+                    vagas_disponiveis_mapa = max(
+                        limite_mapa
+                        - ocupacao_estimada,
+                        0
+                    )
+
+                    if vagas_disponiveis_mapa > 0:
+                        vagas_do_dia.append(
+                            (
+                                turma_mapa,
+                                vagas_disponiveis_mapa,
+                                liberadas_mapa,
+                                repos_agendadas_mapa,
+                                antecipacoes_agendadas_mapa
+                            )
+                        )
+
+                        total_encaixes_disponiveis += (
+                            vagas_disponiveis_mapa
+                        )
+
+                if vagas_do_dia:
+                    disponibilidade_por_data[
+                        data_mapa
+                    ] = vagas_do_dia
+
+            data_mapa += timedelta(days=1)
+
+        st.metric('Encaixes disponíveis', total_encaixes_disponiveis)
+        for dia, vagas in disponibilidade_por_data.items():
+            with st.expander(dia.strftime('%d/%m/%Y')):
+                for turma, quantidade, *_ in vagas:
+                    st.text(f'{turma[2]} · {quantidade} vaga(s) · {turma[3]}')
+elif perfil == 'instrutor' and menu != '📝 Anotações':
+    st.error('Acesso não autorizado.')
+    st.stop()
+elif menu == "🏠 Início":
     st.title("Início")
+    preparar_anotacoes_recepcao()
+    cursor.execute("""
+        SELECT COUNT(*) FROM anotacoes_recepcao
+        WHERE NOT concluida AND data_aviso <= ?
+    """, (datetime.now(ZoneInfo("America/Bahia")).date(),))
+    total_avisos_recepcao = int(cursor.fetchone()[0] or 0)
+    if total_avisos_recepcao:
+        st.button(
+            f"📝 Recados da recepção — {total_avisos_recepcao} pendente(s)",
+            key="atalho_recados_inicio", use_container_width=True,
+            on_click=trocar_menu, args=("📝 Anotações",)
+        )
     mostrar_boletins_inicio()
 
     from datetime import date
@@ -2169,6 +2628,79 @@ if menu == "🏠 Início":
                         f"{status}"
                     )
 
+
+elif menu == "📝 Anotações":
+    st.title("Anotações da recepção")
+    preparar_anotacoes_recepcao()
+    hoje_recados = datetime.now(ZoneInfo("America/Bahia")).date()
+    st.caption("Deixe recados e tarefas para a equipe da recepção. Os avisos ficam salvos até serem concluídos.")
+    cursor.execute("""
+        SELECT id, titulo, mensagem, data_aviso, urgente, concluida, concluida_em, autor_id, autor_nome
+        FROM anotacoes_recepcao
+        ORDER BY urgente DESC, data_aviso, id DESC
+    """)
+    recados = cursor.fetchall()
+    pendentes_rec = [r for r in recados if not r[5] and r[3] <= hoje_recados]
+    futuros_rec = [r for r in recados if not r[5] and r[3] > hoje_recados]
+    concluidos_rec = [r for r in recados if r[5]]
+    a_rec, b_rec, c_rec = st.columns(3)
+    a_rec.metric("📌 Pendentes", len(pendentes_rec))
+    b_rec.metric("📅 Programados", len(futuros_rec))
+    c_rec.metric("✅ Concluídos", len(concluidos_rec))
+    with st.expander("➕ Nova anotação", expanded=not bool(recados)):
+        with st.form("nova_anotacao_recepcao", clear_on_submit=True):
+            titulo_rec = st.text_input("Assunto", max_chars=150)
+            mensagem_rec = st.text_area("Recado ou tarefa", max_chars=4000)
+            col_data_rec, col_urg_rec = st.columns(2)
+            data_rec = col_data_rec.date_input("Data do aviso", value=hoje_recados, min_value=hoje_recados)
+            urgente_rec = col_urg_rec.checkbox("Importante")
+            salvar_rec = st.form_submit_button("Salvar anotação", use_container_width=True)
+        if salvar_rec:
+            if not titulo_rec.strip() or not mensagem_rec.strip():
+                st.warning("Preencha o assunto e o recado.")
+            else:
+                cursor.execute("""
+                    INSERT INTO anotacoes_recepcao (titulo, mensagem, data_aviso, urgente, autor_id, autor_nome)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                """, (titulo_rec.strip(), mensagem_rec.strip(), data_rec, urgente_rec, usuario[0], usuario[2]))
+                st.rerun()
+    filtro_rec = st.radio("Mostrar", ["Pendentes", "Programados", "Concluídos"], horizontal=True, key="filtro_recados_recepcao")
+    lista_rec = {"Pendentes": pendentes_rec, "Programados": futuros_rec, "Concluídos": concluidos_rec}[filtro_rec]
+    if not lista_rec:
+        st.caption("Nenhuma anotação nesta categoria.")
+    for rec in lista_rec:
+        rid, titulo, mensagem, dia, urgente, concluida, quando, autor_id, autor_nome = rec
+        with st.container(border=True):
+            st.text(("🔴 " if urgente else "📝 ") + titulo)
+            st.caption(f"Aviso: {dia.strftime('%d/%m/%Y')}" + (" • Importante" if urgente else ""))
+            st.caption("Autor: " + (autor_nome or "Registro anterior"))
+            st.text(mensagem)
+            if perfil == "instrutor" and autor_id != usuario[0]:
+                continue
+            if concluida and quando:
+                st.caption("Concluído em " + quando.astimezone(ZoneInfo("America/Bahia")).strftime("%d/%m/%Y às %H:%M"))
+            if st.button("Reabrir anotação" if concluida else "✅ Marcar como concluída", key=f"concluir_recado_{rid}", use_container_width=True):
+                cursor.execute("""
+                    UPDATE anotacoes_recepcao SET concluida = ?,
+                    concluida_em = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE NULL END
+                    WHERE id = ?
+                """, (not concluida, not concluida, rid))
+                st.rerun()
+            with st.expander("Editar anotação"):
+                with st.form(f"editar_recado_{rid}"):
+                    novo_titulo = st.text_input("Assunto", value=titulo, max_chars=150)
+                    nova_mensagem = st.text_area("Recado", value=mensagem, max_chars=4000)
+                    nova_data = st.date_input("Data do aviso", value=dia)
+                    nova_urgencia = st.checkbox("Importante", value=urgente)
+                    salvar_edicao = st.form_submit_button("Salvar alterações")
+                if salvar_edicao:
+                    if not novo_titulo.strip() or not nova_mensagem.strip():
+                        st.warning("Preencha o assunto e o recado.")
+                    else:
+                        cursor.execute("""
+                            UPDATE anotacoes_recepcao SET titulo=?, mensagem=?, data_aviso=?, urgente=? WHERE id=?
+                        """, (novo_titulo.strip(), nova_mensagem.strip(), nova_data, nova_urgencia, rid))
+                        st.rerun()
 
 elif menu == "👥 Alunos":
     st.title("Alunos")
