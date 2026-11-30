@@ -1037,6 +1037,26 @@ button[kind="secondary"]:has(p:first-child) {
  [class*="st-key-historico_chamada_aberta_"] button p {font-size:.76rem !important; white-space:normal !important;}
  [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] [class*="st-key-historico_chamada_aberta_"]) {gap:.35rem !important;}
 }
+/* V13: stretch radio widgets and their internal wrappers, preserving native controls. */
+@media (max-width: 767px) {
+ .st-key-seletor_presencas_mobile [data-testid="stRadio"],
+ [class*="st-key-presenca_"] [data-testid="stRadio"],
+ [data-testid="stRadio"].st-key-seletor_presencas_mobile,
+ [data-testid="stRadio"][class*="st-key-presenca_"],
+ [data-testid="stElementContainer"]:has([class*="st-key-presenca_"] [role="radiogroup"]) {
+   width:100% !important; max-width:100% !important; align-self:stretch !important;
+ }
+ .st-key-seletor_presencas_mobile [role="radiogroup"],
+ [class*="st-key-presenca_"] [role="radiogroup"] {
+   width:100% !important; max-width:none !important; min-width:0 !important;
+   flex:1 1 auto !important; box-sizing:border-box !important;
+ }
+ [class*="st-key-salvar_chamada_"] button {
+   background:#193650 !important; border-color:#193650 !important; color:#fff !important;
+ }
+ [class*="st-key-salvar_chamada_"] button p {color:#fff !important;}
+ [class*="st-key-salvar_chamada_"] button:is(:hover,:focus,:active) {background:#294d69 !important; color:#fff !important;}
+}
 </style>
 """, unsafe_allow_html=True)
 logo = Image.open("logo_pilates.png")
