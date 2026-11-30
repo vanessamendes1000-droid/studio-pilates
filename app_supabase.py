@@ -11,6 +11,7 @@ import re
 import hashlib
 import hmac
 import secrets
+import html
 
 # Pasta onde está o app_supabase.py
 PASTA_APP = Path(__file__).resolve().parent
@@ -964,6 +965,13 @@ button[kind="secondary"]:has(p:first-child) {
  .st-key-mobile_bottom button {width:100% !important; min-height:48px !important;}
  .st-key-mobile_bottom button p {white-space:pre-line !important; text-align:center !important; line-height:1.2 !important;}
  [data-testid="stAppDeployButton"], [data-testid="stStatusWidget"], [data-testid="stAppViewerBadge"], [data-testid="stHostedAppBadge"], [data-testid="stBottomBlockContainer"]:has([data-testid="stAppViewerBadge"]), .viewerBadge_container__1QSob, .viewerBadge_link__1S137, [class*="viewerBadge_container"], [class*="viewerBadge_link"], [class*="styles_viewerBadge"] {display:none !important;}
+
+ .mobile-brand-text {display:flex; flex-direction:column; gap:5px; padding:4px 0;}
+ .mobile-brand-title {font-size:1rem; font-weight:700; color:#fff; line-height:1.3;}
+ .mobile-brand-user {font-size:.72rem; color:#d3e5ef; line-height:1.4; overflow-wrap:anywhere;}
+ .st-key-mobile_header [data-testid="stHorizontalBlock"] {min-height:54px;}
+ .st-key-mobile_bottom {bottom:60px !important;}
+ [data-testid="stMainBlockContainer"], .block-container {padding-bottom:calc(10rem + env(safe-area-inset-bottom)) !important;}
  hr {margin:.65rem 0 !important;}
 }
 </style>
@@ -1204,8 +1212,11 @@ with st.container(key="mobile_header"):
     marca, texto_marca = st.columns([1, 4], gap="small")
     marca.image(logo, width=36)
     with texto_marca:
-        st.markdown("**Studio de Pilates**")
-        st.caption(f"{usuario[2]} · {perfil}")
+        st.markdown(
+            '<div class="mobile-brand-text"><div class="mobile-brand-title">Studio de Pilates</div>'
+            f'<div class="mobile-brand-user">{html.escape(str(usuario[2]))} · {html.escape(str(perfil))}</div></div>',
+            unsafe_allow_html=True
+        )
 
 with st.container(key="mobile_bottom"):
     nav = st.columns(4, gap="small")
