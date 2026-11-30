@@ -183,8 +183,21 @@ def usuario_atual():
     uid = st.session_state.get('gestao_uid')
     if not uid:
         return None
-    cursor.execute('SELECT id, login, nome, perfil, ativo, versao, instrutor_nome FROM gestao_usuarios WHERE id=?', (uid,))
-    u = cursor.fetchone()
+    sql = 'SELECT id, login, nome, perfil, ativo, versao, instrutor_nome FROM gestao_usuarios WHERE id=?'
+    try:
+        cursor.execute(sql, (uid,))
+        u = cursor.fetchone()
+    except (pg8000.dbapi.Error, TypeError, OSError):
+        # Retry the read only, with a fresh connection and cursor.
+        try:
+            cursor._reconectar()
+            cursor.execute(sql, (uid,))
+            u = cursor.fetchone()
+        except (pg8000.dbapi.Error, TypeError, OSError):
+            st.error('Não foi possível verificar sua sessão no banco de dados. Tente novamente.')
+            if st.button('Tentar novamente', key='retry_usuario_atual'):
+                st.rerun()
+            st.stop()
     if u and u[4] and u[5] == st.session_state.get('gestao_versao'):
         return u
     return None
