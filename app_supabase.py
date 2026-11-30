@@ -985,6 +985,10 @@ button[kind="secondary"]:has(p:first-child) {
  [class*="viewerBadge"], [class*="ViewerBadge"], [class*="manageApp"], [class*="ManageApp"],
  iframe[title*="Streamlit Community Cloud"], iframe[title*="Manage app"] {display:none !important;}
 
+ .st-key-mobile_more_page [data-testid="stHorizontalBlock"] {flex-wrap:nowrap !important; gap:.35rem !important;}
+ .st-key-mobile_more_page [data-testid="stColumn"] {min-width:0 !important; width:0 !important; flex:1 1 0 !important;}
+ .st-key-mobile_more_page button {min-height:48px !important; white-space:normal !important;}
+ .st-key-mobile_more_page button p {white-space:normal !important; overflow-wrap:anywhere; font-size:.72rem !important;}
  /* Mobile V6: contraste consistente inclusive no toque e foco. */
  .st-key-mobile_bottom {padding-top:3px !important; padding-bottom:calc(52px + env(safe-area-inset-bottom, 0px)) !important;}
  .st-key-mobile_bottom .stButton > button {min-height:44px !important; height:44px !important; padding:2px !important; transform:none !important;}
@@ -1189,7 +1193,7 @@ if perfil == 'admin':
     opcoes_menu.append('⚙️ Gerenciar usuários')
 elif perfil == 'instrutor':
     opcoes_menu = ['🏠 Início','📝 Anotações','📅 Turmas','✅ Presenças','📋 Boletim do instrutor']
-if st.session_state.menu_ativo not in opcoes_menu:
+if st.session_state.menu_ativo not in opcoes_menu + ['☰ Mais']:
     st.session_state.menu_ativo = '🏠 Início'
 st.sidebar.caption(f'{usuario[2]} · {perfil}')
 if st.sidebar.button('Sair', key='gestao_sair'):
@@ -1228,7 +1232,7 @@ def navegar_mobile(destino):
         st.session_state["mobile_mais_aberto"] = False
 
 def abrir_mais_mobile():
-    st.session_state["mobile_mais_aberto"] = not st.session_state.get("mobile_mais_aberto", False)
+    st.session_state.menu_ativo = "☰ Mais"
 
 with st.container(key="mobile_header"):
     marca, texto_marca = st.columns([1, 4], gap="small")
@@ -1250,11 +1254,11 @@ with st.container(key="mobile_bottom"):
             nav[i].button(rotulo, key=f"mobile_nav_{i}", use_container_width=True,
                           on_click=navegar_mobile, args=(destino,),
                           type="primary" if menu == destino else "secondary")
-    nav[3].button("☰\nMais", key="mobile_nav_mais", use_container_width=True, on_click=abrir_mais_mobile)
+    nav[3].button("☰\nMais", key="mobile_nav_mais", use_container_width=True, on_click=abrir_mais_mobile, type="primary" if menu == "☰ Mais" else "secondary")
 
-if menu == "🏠 Início" or st.session_state.get("mobile_mais_aberto", False):
-    with st.container(key="mobile_shortcuts"):
-        st.markdown("**Acesso rápido**")
+if menu in ("🏠 Início", "☰ Mais"):
+    with st.container(key="mobile_shortcuts" if menu == "🏠 Início" else "mobile_more_page"):
+        st.markdown("**Todos os módulos**" if menu == "☰ Mais" else "**Acesso rápido**")
         atalhos = [o for o in opcoes_menu if o != "🏠 Início"]
         for i in range(0, len(atalhos), 3):
             linha = st.columns(3, gap="small")
@@ -1265,6 +1269,9 @@ if menu == "🏠 Início" or st.session_state.get("mobile_mais_aberto", False):
             conn.close()
             st.session_state.clear()
             st.rerun()
+
+if menu == "☰ Mais":
+    st.stop()
 
 # =========================
 # ATALHO GLOBAL PARA O HISTÓRICO DO ALUNO
