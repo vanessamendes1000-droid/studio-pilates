@@ -149,7 +149,8 @@ cursor = CursorCompat(conn)
 st.set_page_config(
     page_title="Studio de Pilates",
     page_icon="🧘",
-    layout="wide"
+    layout="wide",
+    initial_sidebar_state="auto"
 )
 # =========================
 # LOGIN
@@ -277,6 +278,10 @@ if not st.session_state.logado:
             .login-foto {
                 display: none;
             }
+            [data-testid="stMainBlockContainer"] [data-testid="stHorizontalBlock"]:has(.login-foto) > [data-testid="stColumn"]:last-child {display:none !important;}
+            [data-testid="stMainBlockContainer"] [data-testid="stHorizontalBlock"]:has(.login-foto) > [data-testid="stColumn"]:first-child {width:100% !important; flex:1 !important;}
+            [data-testid="stMainBlockContainer"] img {max-width:105px !important;}
+            input {font-size:16px !important;}
 
             .block-container {
                 max-width: 560px;
@@ -895,6 +900,34 @@ button[kind="secondary"]:has(p:first-child) {
     color: #40566A !important;
 }
 
+
+/* Interface responsiva: não altera o painel de computador. */
+.st-key-mobile_header, .st-key-mobile_bottom, .st-key-mobile_shortcuts {display:none !important;}
+@media (max-width: 767px) {
+ .st-key-mobile_header, .st-key-mobile_bottom, .st-key-mobile_shortcuts {display:flex !important;}
+ [data-testid="stMainBlockContainer"], .block-container {padding: 0.65rem 0.8rem 6.5rem !important; max-width:100% !important;}
+ [data-testid="stSidebar"] {max-width: min(80vw, 290px) !important;}
+ [data-testid="stSidebar"] img {max-width:72px !important;}
+ [data-testid="stSidebar"] .stButton > button {min-height:40px !important; padding:0.35rem !important;}
+ [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {gap:0.45rem !important;}
+ h1 {font-size:1.45rem !important;} h2 {font-size:1.15rem !important;}
+ [data-testid="stMetric"] {padding:0.6rem !important; box-shadow:none;}
+ [data-testid="stMetricValue"] {font-size:1.25rem !important;}
+ [data-testid="stAlert"] {margin:0.25rem 0 !important; padding:0.5rem !important;}
+ .stTabs [data-baseweb="tab-list"] {gap:0.25rem !important; flex-wrap:wrap !important;}
+ .stTabs [data-baseweb="tab"] {white-space:normal; height:auto !important; min-height:42px !important;}
+ .st-key-mobile_header {background:#123B5B; border-radius:14px; padding:0.6rem; color:white;}
+ .st-key-mobile_header p {color:white !important;}
+ .st-key-mobile_header img {max-width:44px !important;}
+ .st-key-mobile_bottom {position:fixed; bottom:0; left:0; right:0; z-index:50; background:#123B5B; padding:0.35rem 0.5rem calc(0.35rem + env(safe-area-inset-bottom)); box-shadow:0 -3px 12px #123b5b22;}
+ .st-key-mobile_bottom [data-testid="stHorizontalBlock"], .st-key-mobile_shortcuts [data-testid="stHorizontalBlock"], .st-key-mobile_header [data-testid="stHorizontalBlock"] {flex-wrap:nowrap !important; gap:0.35rem !important;}
+ .st-key-mobile_bottom [data-testid="stColumn"], .st-key-mobile_shortcuts [data-testid="stColumn"], .st-key-mobile_header [data-testid="stColumn"] {min-width:0 !important; width:0 !important; flex:1 1 0 !important;}
+ .st-key-mobile_bottom button {padding:0.3rem 0.1rem !important; min-height:48px !important; font-size:0.72rem !important;}
+ .st-key-mobile_shortcuts button {min-height:58px !important; white-space:normal;}
+ [data-testid="stTable"] {overflow-x:auto;}
+ input, textarea {font-size:16px !important;}
+}
+
 </style>
 """, unsafe_allow_html=True)
 logo = Image.open("logo_pilates.png")
@@ -1119,6 +1152,45 @@ for opcao in opcoes_menu:
 st.sidebar.divider()
 
 menu = st.session_state.menu_ativo
+
+# Navegação mobile usa a mesma lista autorizada do menu lateral.
+def navegar_mobile(destino):
+    if destino in opcoes_menu:
+        trocar_menu(destino)
+        st.session_state["mobile_mais_aberto"] = False
+
+def abrir_mais_mobile():
+    st.session_state["mobile_mais_aberto"] = not st.session_state.get("mobile_mais_aberto", False)
+
+with st.container(key="mobile_header"):
+    st.markdown("**Studio de Pilates · Sistema de Gestão**")
+    st.caption(f"{usuario[2]} · {perfil}")
+
+with st.container(key="mobile_bottom"):
+    nav = st.columns(4, gap="small")
+    for i, (rotulo, destino) in enumerate([
+        ("🏠 Início", "🏠 Início"), ("✅ Presenças", "✅ Presenças"),
+        ("📝 Recados", "📝 Anotações")
+    ]):
+        if destino in opcoes_menu:
+            nav[i].button(rotulo, key=f"mobile_nav_{i}", use_container_width=True,
+                          on_click=navegar_mobile, args=(destino,),
+                          type="primary" if menu == destino else "secondary")
+    nav[3].button("☰ Mais", key="mobile_nav_mais", use_container_width=True, on_click=abrir_mais_mobile)
+
+if menu == "🏠 Início" or st.session_state.get("mobile_mais_aberto", False):
+    with st.container(key="mobile_shortcuts"):
+        st.markdown("**Acesso rápido**")
+        atalhos = [o for o in opcoes_menu if o != "🏠 Início"]
+        for i in range(0, len(atalhos), 2):
+            linha = st.columns(2, gap="small")
+            for j, destino in enumerate(atalhos[i:i+2]):
+                linha[j].button(destino, key=f"mobile_atalho_{i+j}", use_container_width=True,
+                               on_click=navegar_mobile, args=(destino,))
+        if st.button("Sair da conta", key="mobile_sair", use_container_width=True):
+            conn.close()
+            st.session_state.clear()
+            st.rerun()
 
 # =========================
 # ATALHO GLOBAL PARA O HISTÓRICO DO ALUNO
