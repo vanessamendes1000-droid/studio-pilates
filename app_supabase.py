@@ -985,6 +985,15 @@ button[kind="secondary"]:has(p:first-child) {
  [class*="viewerBadge"], [class*="ViewerBadge"], [class*="manageApp"], [class*="ManageApp"],
  iframe[title*="Streamlit Community Cloud"], iframe[title*="Manage app"] {display:none !important;}
 
+ /* Mobile V6: contraste consistente inclusive no toque e foco. */
+ .st-key-mobile_bottom {padding-top:3px !important; padding-bottom:calc(52px + env(safe-area-inset-bottom, 0px)) !important;}
+ .st-key-mobile_bottom .stButton > button {min-height:44px !important; height:44px !important; padding:2px !important; transform:none !important;}
+ .st-key-mobile_bottom .stButton > button[kind="secondary"],
+ .st-key-mobile_bottom .stButton > button[kind="secondary"]:is(:hover,:focus,:active,:focus-visible) {background:#193650 !important; color:white !important; border:0 !important; box-shadow:none !important;}
+ .st-key-mobile_bottom .stButton > button[kind="primary"],
+ .st-key-mobile_bottom .stButton > button[kind="primary"]:is(:hover,:focus,:active,:focus-visible) {background:#3D6B89 !important; color:white !important; border:0 !important; box-shadow:none !important;}
+ .st-key-mobile_bottom .stButton > button p {color:white !important; margin:0 !important; line-height:1.15 !important;}
+ [data-testid="stMainBlockContainer"], .block-container {padding-bottom:calc(112px + env(safe-area-inset-bottom, 0px)) !important;}
  hr {margin:.65rem 0 !important;}
 }
 </style>
