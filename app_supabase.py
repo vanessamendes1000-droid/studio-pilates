@@ -1008,8 +1008,6 @@ button[kind="secondary"]:has(p:first-child) {
 @media (max-width: 767px) {
  .st-key-resumo_presencas_mobile [data-testid="stMetric"] {min-height:58px !important; height:58px !important; padding:.3rem !important;}
  .st-key-resumo_presencas_mobile [data-testid="stMetricLabel"] {min-height:0 !important;}
- .st-key-seletor_presencas_mobile [role="radiogroup"] label > div:first-child,
- [class*="st-key-presenca_"] [role="radiogroup"] label > div:first-child {position:absolute !important; opacity:0 !important; width:1px !important;}
  .st-key-seletor_presencas_mobile [role="radiogroup"] label {width:100% !important; justify-content:center;}
  [class*="st-key-presenca_"] [role="radiogroup"] {display:grid !important; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.25rem !important;}
  [class*="st-key-presenca_"] [role="radiogroup"] label {min-width:0; margin:0 !important; padding:.3rem !important; justify-content:center;}
@@ -1025,7 +1023,9 @@ button[kind="secondary"]:has(p:first-child) {
  .st-key-resumo_presencas_mobile [data-testid="stMetricLabel"] p {font-size:.7rem !important; line-height:1.15 !important;}
  .st-key-resumo_presencas_mobile [data-testid="stMetricValue"] {font-size:1.3rem !important;}
  .st-key-seletor_presencas_mobile label:has(input), [class*="st-key-presenca_"] label:has(input) {position:relative !important; min-height:36px !important; box-sizing:border-box !important;}
- .st-key-seletor_presencas_mobile label:has(input) > div:first-of-type, [class*="st-key-presenca_"] label:has(input) > div:first-of-type {position:absolute !important; opacity:0 !important; width:1px !important; height:1px !important; overflow:hidden !important;}
+ /* V12: preserve radio text and native controls; do not hide positional children. */
+ .st-key-seletor_presencas_mobile [role="radiogroup"], [class*="st-key-presenca_"] [role="radiogroup"] {width:100% !important; align-self:stretch !important; justify-items:stretch !important;}
+ .st-key-seletor_presencas_mobile [role="radiogroup"] label, [class*="st-key-presenca_"] [role="radiogroup"] label {width:100% !important; min-width:0 !important; box-sizing:border-box !important;}
  .st-key-seletor_presencas_mobile label:has(input:checked) {background:#193650 !important; border-color:#193650 !important;}
  .st-key-seletor_presencas_mobile label:has(input:checked) p {color:white !important;}
  [class*="st-key-presenca_"] [role="radiogroup"] {display:grid !important; width:100% !important; grid-template-columns:repeat(3,minmax(0,1fr)) !important; gap:4px !important;}
