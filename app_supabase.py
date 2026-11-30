@@ -970,8 +970,18 @@ button[kind="secondary"]:has(p:first-child) {
  .mobile-brand-title {font-size:1rem; font-weight:700; color:#fff; line-height:1.3;}
  .mobile-brand-user {font-size:.72rem; color:#d3e5ef; line-height:1.4; overflow-wrap:anywhere;}
  .st-key-mobile_header [data-testid="stHorizontalBlock"] {min-height:54px;}
- .st-key-mobile_bottom {bottom:60px !important;}
- [data-testid="stMainBlockContainer"], .block-container {padding-bottom:calc(10rem + env(safe-area-inset-bottom)) !important;}
+ /* Rodapé fixo e espaço reservado para o conteúdo. */
+ .st-key-mobile_bottom {bottom:0 !important; z-index:2147483647 !important;}
+ [data-testid="stMainBlockContainer"], .block-container {padding-top:1rem !important; padding-bottom:calc(6rem + env(safe-area-inset-bottom)) !important;}
+ /* Preserva o controle lateral, oculta apenas a barra de ferramentas. */
+ [data-testid="stToolbar"], [data-testid="stDecoration"], [data-testid="stHeaderActionElements"] {display:none !important;}
+ [data-testid="stHeader"] {background:transparent !important; height:0 !important;}
+ [data-testid="stMainBlockContainer"] {padding-top:2.5rem !important;}
+ /* Elementos de hospedagem variam conforme a versão do Streamlit. */
+ [data-testid="stAppViewerBadge"], [data-testid="stHostedAppBadge"],
+ [class*="viewerBadge"], [class*="ViewerBadge"], [class*="manageApp"], [class*="ManageApp"],
+ iframe[title*="Streamlit Community Cloud"], iframe[title*="Manage app"] {display:none !important;}
+
  hr {margin:.65rem 0 !important;}
 }
 </style>
