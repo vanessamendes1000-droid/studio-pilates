@@ -1466,6 +1466,49 @@ def mostrar_boletins_inicio():
                 st.caption(f"✅ {dia_b.strftime('%d/%m/%Y')} — conferido e arquivado")
 
 
+def consultar_chamadas_dia(data_aula, dia_semana):
+    # Usa os mesmos critérios do formulário e compara os IDs, não a soma
+    # de vagas. Uma reposição já realizada continua no histórico.
+    cursor.execute("""
+        WITH turmas_dia AS (
+            SELECT id, dias, horario, instrutor FROM turmas WHERE dias LIKE ?
+        ), esperados AS (
+            SELECT a.turma_id, a.id AS aluno_id
+            FROM alunos a JOIN turmas_dia t ON t.id = a.turma_id
+            WHERE NOT EXISTS (
+                SELECT 1 FROM trancamentos_matricula tm
+                WHERE tm.aluno_id = a.id AND tm.status = 'Ativo'
+                AND ? BETWEEN tm.data_inicio AND COALESCE(tm.data_fim_prevista, DATE '9999-12-31')
+            ) AND NOT EXISTS (
+                SELECT 1 FROM antecipacoes_aulas aa
+                WHERE aa.aluno_id = a.id AND aa.turma_original_id = a.turma_id
+                AND aa.data_original = ? AND aa.status = 'Realizada'
+            )
+            UNION
+            SELECT r.turma_reposicao_id, r.aluno_id FROM reposicoes r
+            WHERE r.data_reposicao = ? AND r.status = 'Agendada'
+            UNION
+            SELECT aa.turma_antecipada_id, aa.aluno_id FROM antecipacoes_aulas aa
+            WHERE aa.data_antecipada = ? AND aa.status = 'Agendada'
+        ), registrados AS (
+            SELECT DISTINCT turma_id, aluno_id FROM presencas WHERE data = ?
+        )
+        SELECT t.id, t.dias, t.horario, t.instrutor,
+            (SELECT COUNT(*) FROM esperados e WHERE e.turma_id = t.id),
+            0, 0,
+            (SELECT COUNT(*) FROM registrados p WHERE p.turma_id = t.id),
+            (SELECT COUNT(*) FROM esperados e WHERE e.turma_id = t.id
+                AND NOT EXISTS (SELECT 1 FROM registrados p
+                    WHERE p.turma_id = e.turma_id AND p.aluno_id = e.aluno_id))
+        FROM turmas_dia t ORDER BY t.horario
+    """, (f"%{dia_semana}%", *([str(data_aula)] * 5)))
+    return cursor.fetchall()
+
+
+def chamada_esta_finalizada(turma):
+    return turma[7] > 0 and turma[8] == 0
+
+
 def lembrar_boletim_chamada(data_aula, turmas_presenca, turmas_finalizadas):
     hoje_b = preparar_boletins()
     if data_aula > hoje_b:
@@ -5411,66 +5454,9 @@ elif menu == "✅ Presenças":
         hoje_quadro_presenca.weekday()
     ]
 
-    cursor.execute("""
-        SELECT
-            t.id,
-            (
-                SELECT COUNT(*)
-                FROM alunos a
-                WHERE a.turma_id = t.id
-                AND NOT EXISTS (
-                    SELECT 1
-                    FROM trancamentos_matricula tm
-                    WHERE tm.aluno_id = a.id
-                    AND tm.status = 'Ativo'
-                    AND ? BETWEEN
-                        tm.data_inicio
-                        AND COALESCE(
-                            tm.data_fim_prevista,
-                            DATE '9999-12-31'
-                        )
-                )
-            ) AS total_fixos,
-            (
-                SELECT COUNT(*)
-                FROM reposicoes r
-                WHERE r.turma_reposicao_id = t.id
-                AND r.data_reposicao = ?
-                AND r.status = 'Agendada'
-            ) AS total_reposicoes,
-            (
-                SELECT COUNT(DISTINCT p.aluno_id)
-                FROM presencas p
-                WHERE p.turma_id = t.id
-                AND p.data = ?
-            ) AS total_registrado
-        FROM turmas t
-        WHERE t.dias LIKE ?
-    """, (
-        str(hoje_quadro_presenca),
-        str(hoje_quadro_presenca),
-        str(hoje_quadro_presenca),
-        f"%{dia_quadro_presenca}%"
-    ))
-
-    turmas_hoje_quadro = cursor.fetchall()
-
-    total_turmas_hoje_quadro = 0
-    total_chamadas_finalizadas_quadro = 0
-
-    for turma_quadro in turmas_hoje_quadro:
-        esperado_quadro = (
-            (turma_quadro[1] or 0)
-            + (turma_quadro[2] or 0)
-        )
-
-        if esperado_quadro <= 0:
-            continue
-
-        total_turmas_hoje_quadro += 1
-
-        if (turma_quadro[3] or 0) >= esperado_quadro:
-            total_chamadas_finalizadas_quadro += 1
+    turmas_hoje_quadro = consultar_chamadas_dia(hoje_quadro_presenca, dia_quadro_presenca)
+    total_turmas_hoje_quadro = sum(1 for t in turmas_hoje_quadro if t[4] or t[7])
+    total_chamadas_finalizadas_quadro = sum(1 for t in turmas_hoje_quadro if chamada_esta_finalizada(t))
 
     chamadas_pendentes_hoje_quadro = max(
         total_turmas_hoje_quadro
@@ -5571,66 +5557,7 @@ elif menu == "✅ Presenças":
         # =========================
         # TURMAS DO DIA
         # =========================
-        cursor.execute("""
-            SELECT
-                t.id,
-                t.dias,
-                t.horario,
-                t.instrutor,
-
-                (
-                    SELECT COUNT(*)
-                    FROM alunos a
-                    WHERE a.turma_id = t.id
-                    AND NOT EXISTS (
-                        SELECT 1
-                        FROM trancamentos_matricula tm
-                        WHERE tm.aluno_id = a.id
-                        AND tm.status = 'Ativo'
-                        AND ? BETWEEN
-                            tm.data_inicio
-                            AND COALESCE(
-                                tm.data_fim_prevista,
-                                DATE '9999-12-31'
-                            )
-                    )
-                ) AS total_fixos,
-
-                (
-                    SELECT COUNT(*)
-                    FROM reposicoes r
-                    WHERE r.turma_reposicao_id = t.id
-                    AND r.data_reposicao = ?
-                    AND r.status = 'Agendada'
-                ) AS total_reposicoes,
-
-                (
-                    SELECT COUNT(*)
-                    FROM antecipacoes_aulas aa
-                    WHERE aa.turma_antecipada_id = t.id
-                    AND aa.data_antecipada = ?
-                    AND aa.status = 'Agendada'
-                ) AS total_antecipacoes,
-
-                (
-                    SELECT COUNT(DISTINCT p.aluno_id)
-                    FROM presencas p
-                    WHERE p.turma_id = t.id
-                    AND p.data = ?
-                ) AS total_registrado
-
-            FROM turmas t
-            WHERE t.dias LIKE ?
-            ORDER BY t.horario
-        """, (
-            str(data_aula),
-            str(data_aula),
-            str(data_aula),
-            str(data_aula),
-            f"%{dia_semana_nome}%"
-        ))
-
-        turmas_presenca = cursor.fetchall()
+        turmas_presenca = consultar_chamadas_dia(data_aula, dia_semana_nome)
 
         if len(turmas_presenca) == 0:
             st.info(
@@ -5646,42 +5573,9 @@ elif menu == "✅ Presenças":
             turmas_finalizadas = []
 
             for turma in turmas_presenca:
-                turma_id = turma[0]
-
-                total_fixos = (
-                    turma[4]
-                    or 0
-                )
-
-                total_reposicoes_agendadas = (
-                    turma[5]
-                    or 0
-                )
-
-                total_antecipacoes_agendadas = (
-                    turma[6]
-                    or 0
-                )
-
-                total_registrado = (
-                    turma[7]
-                    or 0
-                )
-
-                total_esperado = (
-                    total_fixos
-                    + total_reposicoes_agendadas
-                    + total_antecipacoes_agendadas
-                )
-
-                chamada_finalizada = (
-                    total_esperado > 0
-                    and total_registrado >= total_esperado
-                )
-
-                if chamada_finalizada:
+                if chamada_esta_finalizada(turma):
                     turmas_finalizadas.append(turma)
-                elif total_esperado > 0:
+                elif turma[4] > 0:
                     turmas_pendentes.append(turma)
 
             lembrar_boletim_chamada(data_aula, turmas_presenca, turmas_finalizadas)
