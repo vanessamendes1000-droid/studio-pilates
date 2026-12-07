@@ -7944,16 +7944,17 @@ elif menu == "✅ Presenças":
                 cursor.execute("""
                     SELECT
                         af.id,
-                        a.nome,
+                        COALESCE(a.nome, 'Aluno ID ' || af.aluno_id::text),
                         af.data,
-                        t.dias,
-                        t.horario,
+                        COALESCE(t.dias, 'Turma não encontrada'),
+                        COALESCE(t.horario, 'Sem horário'),
                         af.observacao,
-                        af.aluno_id
+                        af.aluno_id,
+                        t.id, a.id
                     FROM ausencias_futuras af
-                    INNER JOIN alunos a
+                    LEFT JOIN alunos a
                         ON a.id = af.aluno_id
-                    INNER JOIN turmas t
+                    LEFT JOIN turmas t
                         ON t.id = af.turma_id
                     WHERE af.data >= ?
                     ORDER BY af.data, t.horario, a.nome
@@ -7984,6 +7985,10 @@ elif menu == "✅ Presenças":
                                 st.caption(
                                     f"📝 {ausencia_futura[5]}"
                                 )
+
+                            if ausencia_futura[7] is None or ausencia_futura[8] is None:
+                                st.warning("Registro sem aluno ou turma vinculada. Revise o cadastro antes de cancelar.")
+                                continue
 
                             chave_cancelamento = f"cancelar_ausencia_futura_{ausencia_futura[0]}"
                             if st.button("Cancelar ausência futura", key=chave_cancelamento,
@@ -8552,7 +8557,7 @@ elif menu == "✅ Presenças":
                 key="horizonte_mapa_vagas"
             )
 
-        inicio_mapa_vagas = date.today()
+        inicio_mapa_vagas = datetime.now(ZoneInfo("America/Bahia")).date()
 
         fim_mapa_vagas = (
             inicio_mapa_vagas
@@ -8582,32 +8587,32 @@ elif menu == "✅ Presenças":
         turmas_mapa_vagas = cursor.fetchall()
 
         cursor.execute("""
-            SELECT
-                turma_id,
-                data,
-                COUNT(*)
-            FROM ausencias_futuras
-            WHERE data BETWEEN ? AND ?
-            GROUP BY turma_id, data
-        """, (
-            str(inicio_mapa_vagas),
-            str(fim_mapa_vagas)
-        ))
-
-        ausencias_por_turma_data = {
-            (r[0], str(r[1])[:10]): (r[2] or 0)
-            for r in cursor.fetchall()
-        }
+            SELECT af.turma_id, af.data, af.aluno_id,
+                   COALESCE(a.nome, 'Aluno ID ' || af.aluno_id::text), a.turma_id
+            FROM ausencias_futuras af
+            LEFT JOIN alunos a ON a.id = af.aluno_id
+            WHERE af.data BETWEEN ? AND ?
+            ORDER BY a.nome, af.aluno_id
+        """, (str(inicio_mapa_vagas), str(fim_mapa_vagas)))
+        ausencias_por_turma_data = {}
+        nomes_ausencias_mapa = {}
+        for turma_af, data_af, aluno_af, nome_af, turma_atual_af in cursor.fetchall():
+            chave_af = (turma_af, str(data_af)[:10])
+            if turma_atual_af == turma_af:
+                ausencias_por_turma_data[chave_af] = ausencias_por_turma_data.get(chave_af, 0) + 1
+                nomes_ausencias_mapa.setdefault(chave_af, {})[aluno_af] = f"{nome_af} — ausência futura"
 
         # Trancamentos também liberam a vaga temporariamente.
         cursor.execute("""
             SELECT
-                aluno_id,
-                turma_id,
-                data_inicio,
-                data_fim_prevista
-            FROM trancamentos_matricula
-            WHERE status = 'Ativo'
+                tm.aluno_id,
+                tm.turma_id,
+                tm.data_inicio,
+                tm.data_fim_prevista,
+                a.nome
+            FROM trancamentos_matricula tm
+            JOIN alunos a ON a.id = tm.aluno_id AND a.turma_id = tm.turma_id
+            WHERE tm.status = 'Ativo'
             AND data_inicio <= ?
             AND (
                 data_fim_prevista IS NULL
@@ -8745,9 +8750,12 @@ elif menu == "✅ Presenças":
                                 trancamento_mapa[0]
                             )
 
-                    liberadas_mapa += len(
-                        alunos_trancados_data
-                    )
+                    chave_liberacao = (turma_id_mapa, chave_data)
+                    nomes_liberacao = nomes_ausencias_mapa.setdefault(chave_liberacao, {})
+                    for tr in trancamentos_mapa_vagas:
+                        if tr[0] in alunos_trancados_data and tr[1] == turma_id_mapa:
+                            nomes_liberacao.setdefault(tr[0], f"{tr[4]} — trancamento")
+                    liberadas_mapa = len(nomes_liberacao)
 
                     repos_agendadas_mapa = int(
                         reposicoes_por_turma_data.get(
@@ -8824,92 +8832,55 @@ elif menu == "✅ Presenças":
                 "Sex", "Sáb", "Dom"
             ]
 
-            itens_disponibilidade = list(
-                disponibilidade_por_data.items()
-            )
-
-            st.caption(
-                "Visualização compacta: cada quadro mostra o total do dia e os horários com vaga."
-            )
-
-            # 4 quadros lado a lado para ficar mais compacto.
-            colunas_mapa = st.columns(4)
-
-            for indice_data, (
-                data_disp,
-                vagas_data
-            ) in enumerate(itens_disponibilidade):
-
-                total_vagas_data = sum(
-                    v[1]
-                    for v in vagas_data
+            st.caption("Horários disponíveis por dia. Os detalhes aparecem abaixo de cada horário.")
+            linhas_mapa = ["""<style>
+            .mapa-vagas-lista {display:flex;flex-direction:column;gap:6px;}
+            .mapa-vagas-dia {display:flex;align-items:flex-start;gap:12px;padding:9px 0;border-bottom:1px solid #a0a0a044;}
+            .mapa-vagas-data {flex:0 0 110px;font-weight:600;font-size:0.9rem;}
+            .mapa-vagas-total {display:block;font-size:0.75rem;font-weight:400;opacity:.8;}
+            .mapa-vagas-horarios {display:flex;flex:1;flex-wrap:wrap;gap:6px;min-width:0;}
+            .mapa-vagas-item {border:1px solid #a0a0a055;border-radius:7px;padding:5px 9px;min-width:110px;}
+            .mapa-vagas-num {background:#e1f2e5;color:#21633c;border-radius:4px;padding:2px 5px;font-size:.75rem;font-weight:600;white-space:nowrap;}
+            .mapa-vagas-detalhe {display:block;font-size:.72rem;line-height:1.35;opacity:.85;}
+            @media(max-width:600px){.mapa-vagas-dia{flex-direction:column;gap:5px;}.mapa-vagas-data{flex:auto;}.mapa-vagas-total{display:inline;margin-left:8px;}.mapa-vagas-item{min-width:100px;}}
+            </style><div class="mapa-vagas-lista">"""]
+            for data_disp, vagas_data in sorted(disponibilidade_por_data.items()):
+                total_vagas_data = sum(v[1] for v in vagas_data)
+                linhas_mapa.append(
+                    f'<div class="mapa-vagas-dia"><div class="mapa-vagas-data">'
+                    f'{nomes_semana_mapa[data_disp.weekday()]} {data_disp:%d/%m}'
+                    f'<span class="mapa-vagas-total">{total_vagas_data} vaga(s)</span></div>'
+                    '<div class="mapa-vagas-horarios">'
                 )
-
-                with colunas_mapa[indice_data % 4]:
-                    with st.container(border=True):
-                        st.markdown(
-                            f"**📅 {nomes_semana_mapa[data_disp.weekday()]} {data_disp.strftime('%d/%m')}**"
-                        )
-
-                        st.markdown(
-                            f"**Total:** {total_vagas_data} vaga(s)"
-                        )
-
-                        st.markdown("<div style='height: 4px;'></div>", unsafe_allow_html=True)
-
-                        for (
-                            turma_disp,
-                            vagas_disp,
-                            liberadas_disp,
-                            repos_disp,
-                            antecipacoes_disp
-                        ) in vagas_data:
-
-                            detalhes_vaga = []
-
-                            vagas_fixadas = max(
-                                int(turma_disp[4] or 4)
-                                - int(turma_disp[5] or 0),
-                                0
-                            )
-
-                            if vagas_fixadas > 0:
-                                detalhes_vaga.append(
-                                    f"{vagas_fixadas} fixa(s)"
-                                )
-
-                            if liberadas_disp > 0:
-                                detalhes_vaga.append(
-                                    f"{liberadas_disp} liberada(s)"
-                                )
-
-                            if repos_disp > 0:
-                                detalhes_vaga.append(
-                                    f"{repos_disp} rep."
-                                )
-
-                            if antecipacoes_disp > 0:
-                                detalhes_vaga.append(
-                                    f"{antecipacoes_disp} ant."
-                                )
-
-                            linha_resumo = (
-                                f"**🕐 {turma_disp[2]}**  \
-"
-                                f"{vagas_disp} vaga(s) • {turma_disp[1]}  \
-"
-                                f"<span style='font-size: 0.80rem; color: #6b7280;'>{turma_disp[3]}</span>"
-                            )
-
-                            st.markdown(
-                                linha_resumo,
-                                unsafe_allow_html=True
-                            )
-
-                            if detalhes_vaga:
-                                st.caption(
-                                    " • ".join(detalhes_vaga)
-                                )
+                for turma_disp, vagas_disp, liberadas_disp, repos_disp, antecipacoes_disp in vagas_data:
+                    detalhes_vaga = []
+                    vagas_fixadas = max(int(turma_disp[4] or 4) - int(turma_disp[5] or 0), 0)
+                    if vagas_fixadas > 0:
+                        detalhes_vaga.append(f"{vagas_fixadas} fixa(s)")
+                    if liberadas_disp > 0:
+                        detalhes_vaga.append(f"{liberadas_disp} liberada(s)")
+                    if repos_disp > 0:
+                        detalhes_vaga.append(f"{repos_disp} rep.")
+                    if antecipacoes_disp > 0:
+                        detalhes_vaga.append(f"{antecipacoes_disp} ant.")
+                    horario = html.escape(str(turma_disp[2]))
+                    dias = html.escape(str(turma_disp[1] or ""))
+                    instrutor = html.escape(str(turma_disp[3] or ""))
+                    detalhes = html.escape(" • ".join(detalhes_vaga))
+                    nomes_html = "".join(
+                        f'<span class="mapa-vagas-detalhe">👤 {html.escape(nome)}</span>'
+                        for nome in nomes_ausencias_mapa.get((turma_disp[0], str(data_disp)), {}).values()
+                    )
+                    linhas_mapa.append(
+                        f'<div class="mapa-vagas-item"><strong>{horario}</strong> '
+                        f'<span class="mapa-vagas-num">{vagas_disp} vaga(s)</span>'
+                        f'<span class="mapa-vagas-detalhe">{dias}</span>'
+                        f'<span class="mapa-vagas-detalhe">{instrutor}</span>'
+                        f'<span class="mapa-vagas-detalhe">{detalhes}</span>{nomes_html}</div>'
+                    )
+                linhas_mapa.append('</div></div>')
+            linhas_mapa.append('</div>')
+            st.markdown("".join(linhas_mapa), unsafe_allow_html=True)
 
 
         # =========================
