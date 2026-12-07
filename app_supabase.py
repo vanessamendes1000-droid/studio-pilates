@@ -11,6 +11,7 @@ import re
 import hashlib
 import hmac
 import secrets
+import html
 
 # Pasta onde está o app_supabase.py
 PASTA_APP = Path(__file__).resolve().parent
@@ -156,12 +157,14 @@ st.set_page_config(
 # LOGIN
 # =========================
 
-cursor.execute("""CREATE TABLE IF NOT EXISTS gestao_usuarios (
-    id SERIAL PRIMARY KEY, login TEXT UNIQUE NOT NULL, nome TEXT NOT NULL,
-    senha_hash TEXT NOT NULL, perfil TEXT NOT NULL CHECK (perfil IN ('admin','auxiliar','instrutor')),
-    ativo BOOLEAN NOT NULL DEFAULT TRUE, versao INTEGER NOT NULL DEFAULT 1,
-    instrutor_nome TEXT, criado_em TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-)""")
+if not st.session_state.get('_v10_schema_160'):
+    cursor.execute("""CREATE TABLE IF NOT EXISTS gestao_usuarios (
+        id SERIAL PRIMARY KEY, login TEXT UNIQUE NOT NULL, nome TEXT NOT NULL,
+        senha_hash TEXT NOT NULL, perfil TEXT NOT NULL CHECK (perfil IN ('admin','auxiliar','instrutor')),
+        ativo BOOLEAN NOT NULL DEFAULT TRUE, versao INTEGER NOT NULL DEFAULT 1,
+        instrutor_nome TEXT, criado_em TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+    )""")
+    st.session_state['_v10_schema_160'] = True
 
 def hash_senha(senha):
     sal = secrets.token_hex(16)
@@ -180,8 +183,21 @@ def usuario_atual():
     uid = st.session_state.get('gestao_uid')
     if not uid:
         return None
-    cursor.execute('SELECT id, login, nome, perfil, ativo, versao, instrutor_nome FROM gestao_usuarios WHERE id=?', (uid,))
-    u = cursor.fetchone()
+    sql = 'SELECT id, login, nome, perfil, ativo, versao, instrutor_nome FROM gestao_usuarios WHERE id=?'
+    try:
+        cursor.execute(sql, (uid,))
+        u = cursor.fetchone()
+    except (pg8000.dbapi.Error, TypeError, OSError):
+        # Retry the read only, with a fresh connection and cursor.
+        try:
+            cursor._reconectar()
+            cursor.execute(sql, (uid,))
+            u = cursor.fetchone()
+        except (pg8000.dbapi.Error, TypeError, OSError):
+            st.error('Não foi possível verificar sua sessão no banco de dados. Tente novamente.')
+            if st.button('Tentar novamente', key='retry_usuario_atual'):
+                st.rerun()
+            st.stop()
     if u and u[4] and u[5] == st.session_state.get('gestao_versao'):
         return u
     return None
@@ -410,26 +426,30 @@ if not st.session_state.logado:
     st.stop()
 perfil = usuario[3]
 if perfil != "instrutor":
-    cursor.execute("CREATE TABLE IF NOT EXISTS ausencias_futuras (id SERIAL PRIMARY KEY, aluno_id INTEGER NOT NULL, turma_id INTEGER NOT NULL, data DATE NOT NULL, observacao TEXT, criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(aluno_id,data))")
+    if not st.session_state.get('_v10_schema_414'):
+        cursor.execute("CREATE TABLE IF NOT EXISTS ausencias_futuras (id SERIAL PRIMARY KEY, aluno_id INTEGER NOT NULL, turma_id INTEGER NOT NULL, data DATE NOT NULL, observacao TEXT, criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(aluno_id,data))")
+        st.session_state['_v10_schema_414'] = True
     # =========================
     # TRANCAMENTOS DE MATRÍCULA
     # =========================
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS trancamentos_matricula
-        (
-            id SERIAL PRIMARY KEY,
-            aluno_id INTEGER NOT NULL,
-            turma_id INTEGER NOT NULL,
-            data_inicio DATE NOT NULL,
-            data_fim_prevista DATE,
-            garantia_ate DATE NOT NULL,
-            vaga_mantida_ate DATE,
-            status TEXT NOT NULL DEFAULT 'Ativo',
-            data_destrancamento DATE,
-            observacao TEXT,
-            criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
+    if not st.session_state.get('_v10_schema_418'):
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS trancamentos_matricula
+            (
+                id SERIAL PRIMARY KEY,
+                aluno_id INTEGER NOT NULL,
+                turma_id INTEGER NOT NULL,
+                data_inicio DATE NOT NULL,
+                data_fim_prevista DATE,
+                garantia_ate DATE NOT NULL,
+                vaga_mantida_ate DATE,
+                status TEXT NOT NULL DEFAULT 'Ativo',
+                data_destrancamento DATE,
+                observacao TEXT,
+                criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        st.session_state['_v10_schema_418'] = True
 
     # Ao chegar ao fim informado, o aluno volta automaticamente.
     cursor.execute("""
@@ -444,20 +464,22 @@ if perfil != "instrutor":
     # =========================
     # ANTECIPAÇÕES DE AULA
     # =========================
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS antecipacoes_aulas
-        (
-            id SERIAL PRIMARY KEY,
-            aluno_id INTEGER NOT NULL,
-            turma_original_id INTEGER NOT NULL,
-            data_original DATE NOT NULL,
-            turma_antecipada_id INTEGER NOT NULL,
-            data_antecipada DATE NOT NULL,
-            status TEXT NOT NULL DEFAULT 'Agendada',
-            observacao TEXT,
-            criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
+    if not st.session_state.get('_v10_schema_448'):
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS antecipacoes_aulas
+            (
+                id SERIAL PRIMARY KEY,
+                aluno_id INTEGER NOT NULL,
+                turma_original_id INTEGER NOT NULL,
+                data_original DATE NOT NULL,
+                turma_antecipada_id INTEGER NOT NULL,
+                data_antecipada DATE NOT NULL,
+                status TEXT NOT NULL DEFAULT 'Agendada',
+                observacao TEXT,
+                criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        st.session_state['_v10_schema_448'] = True
 
 
 
@@ -948,6 +970,106 @@ button[kind="secondary"]:has(p:first-child) {
  .st-key-seletor_presencas_mobile [role="radiogroup"] label {margin:0 !important; min-width:0; padding:.4rem !important;}
  .st-key-seletor_presencas_mobile [role="radiogroup"] label p {font-size:.72rem !important;}
 }
+/* Mobile: acabamento compacto, sem alterar o desktop. */
+@media (max-width: 767px) {
+ [data-testid="stMainBlockContainer"], .block-container {padding-top:3.4rem !important; padding-bottom:calc(5rem + env(safe-area-inset-bottom)) !important;}
+ [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {gap:.65rem !important;}
+ .st-key-mobile_header {padding:.55rem .65rem !important;}
+ .st-key-mobile_header [data-testid="stVerticalBlock"] {gap:.1rem !important;}
+ .st-key-mobile_header p {margin:0 !important; line-height:1.25 !important;}
+ .st-key-mobile_header [data-testid="stHorizontalBlock"] {align-items:center !important;}
+ .st-key-mobile_header img {max-width:36px !important;}
+ .st-key-mobile_header [data-testid="stColumn"]:first-child {flex:0 0 36px !important;}
+ .st-key-mobile_shortcuts button {min-height:48px !important; height:auto !important;}
+ .st-key-mobile_shortcuts button p, .st-key-mobile_shortcuts button [data-testid="stMarkdownContainer"] {white-space:normal !important; overflow:visible !important; text-overflow:clip !important; overflow-wrap:anywhere; line-height:1.2 !important; font-size:.72rem !important;}
+ .st-key-mobile_bottom {isolation:isolate; width:100% !important; box-sizing:border-box;}
+ .st-key-mobile_bottom button {width:100% !important; min-height:48px !important;}
+ .st-key-mobile_bottom button p {white-space:pre-line !important; text-align:center !important; line-height:1.2 !important;}
+ [data-testid="stAppDeployButton"], [data-testid="stStatusWidget"], [data-testid="stAppViewerBadge"], [data-testid="stHostedAppBadge"], [data-testid="stBottomBlockContainer"]:has([data-testid="stAppViewerBadge"]), .viewerBadge_container__1QSob, .viewerBadge_link__1S137, [class*="viewerBadge_container"], [class*="viewerBadge_link"], [class*="styles_viewerBadge"] {display:none !important;}
+
+ .mobile-brand-text {display:flex; flex-direction:column; gap:5px; padding:4px 0;}
+ .mobile-brand-title {font-size:1rem; font-weight:700; color:#fff; line-height:1.3;}
+ .mobile-brand-user {font-size:.72rem; color:#d3e5ef; line-height:1.4; overflow-wrap:anywhere;}
+ .st-key-mobile_header [data-testid="stHorizontalBlock"] {min-height:54px;}
+ /* Rodapé fixo e espaço reservado para o conteúdo. */
+ .st-key-mobile_bottom {bottom:0 !important; z-index:2147483647 !important;
+   background:#193650 !important;
+   padding-bottom:calc(66px + env(safe-area-inset-bottom, 0px)) !important;
+ }
+ [data-testid="stMainBlockContainer"], .block-container {padding-top:1rem !important; padding-bottom:calc(6rem + 66px + env(safe-area-inset-bottom, 0px)) !important;}
+ /* Preserva o controle lateral, oculta apenas a barra de ferramentas. */
+ [data-testid="stToolbar"], [data-testid="stDecoration"], [data-testid="stHeaderActionElements"] {display:none !important;}
+ [data-testid="stHeader"] {background:transparent !important; height:0 !important;}
+ [data-testid="stMainBlockContainer"] {padding-top:1rem !important;}
+ /* Elementos de hospedagem variam conforme a versão do Streamlit. */
+ [data-testid="stAppViewerBadge"], [data-testid="stHostedAppBadge"],
+ [class*="viewerBadge"], [class*="ViewerBadge"], [class*="manageApp"], [class*="ManageApp"],
+ iframe[title*="Streamlit Community Cloud"], iframe[title*="Manage app"] {display:none !important;}
+
+ /* Mobile V6: contraste consistente inclusive no toque e foco. */
+ .st-key-mobile_bottom {padding-top:3px !important; padding-bottom:calc(52px + env(safe-area-inset-bottom, 0px)) !important;}
+ .st-key-mobile_bottom .stButton > button {min-height:44px !important; height:44px !important; padding:2px !important; transform:none !important;}
+ .st-key-mobile_bottom .stButton > button[kind="secondary"],
+ .st-key-mobile_bottom .stButton > button[kind="secondary"]:is(:hover,:focus,:active,:focus-visible) {background:#193650 !important; color:white !important; border:0 !important; box-shadow:none !important;}
+ .st-key-mobile_bottom .stButton > button[kind="primary"],
+ .st-key-mobile_bottom .stButton > button[kind="primary"]:is(:hover,:focus,:active,:focus-visible) {background:#3D6B89 !important; color:white !important; border:0 !important; box-shadow:none !important;}
+ .st-key-mobile_bottom .stButton > button p {color:white !important; margin:0 !important; line-height:1.15 !important;}
+ [data-testid="stMainBlockContainer"], .block-container {padding-bottom:calc(112px + env(safe-area-inset-bottom, 0px)) !important;}
+ hr {margin:.65rem 0 !important;}
+}
+
+@media (max-width: 767px) {
+ .st-key-resumo_presencas_mobile [data-testid="stMetric"] {min-height:58px !important; height:58px !important; padding:.3rem !important;}
+ .st-key-resumo_presencas_mobile [data-testid="stMetricLabel"] {min-height:0 !important;}
+ .st-key-seletor_presencas_mobile [role="radiogroup"] label {width:100% !important; justify-content:center;}
+ [class*="st-key-presenca_"] [role="radiogroup"] {display:grid !important; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.25rem !important;}
+ [class*="st-key-presenca_"] [role="radiogroup"] label {min-width:0; margin:0 !important; padding:.3rem !important; justify-content:center;}
+ [class*="st-key-presenca_"] [role="radiogroup"] label p {font-size:.72rem !important;}
+ [class*="st-key-presenca_"] [role="radiogroup"] label:nth-child(1):has(input:checked) {background:#DCEFE3 !important; border-color:#74AE87 !important;}
+ [class*="st-key-presenca_"] [role="radiogroup"] label:nth-child(2):has(input:checked) {background:#FBE1E1 !important; border-color:#D48B8B !important;}
+ [class*="st-key-presenca_"] [role="radiogroup"] label:nth-child(3):has(input:checked) {background:#FFF0CE !important; border-color:#D5B66B !important;}
+ [class*="st-key-historico_chamada_aberta_"] button {min-height:34px !important; padding:.25rem !important;}
+}
+
+@media (max-width: 767px) {
+ .st-key-resumo_presencas_mobile [data-testid="stMetric"] {height:64px !important; min-height:64px !important; padding:6px !important;}
+ .st-key-resumo_presencas_mobile [data-testid="stMetricLabel"] p {font-size:.7rem !important; line-height:1.15 !important;}
+ .st-key-resumo_presencas_mobile [data-testid="stMetricValue"] {font-size:1.3rem !important;}
+ .st-key-seletor_presencas_mobile label:has(input), [class*="st-key-presenca_"] label:has(input) {position:relative !important; min-height:36px !important; box-sizing:border-box !important;}
+ /* V12: preserve radio text and native controls; do not hide positional children. */
+ .st-key-seletor_presencas_mobile [role="radiogroup"], [class*="st-key-presenca_"] [role="radiogroup"] {width:100% !important; align-self:stretch !important; justify-items:stretch !important;}
+ .st-key-seletor_presencas_mobile [role="radiogroup"] label, [class*="st-key-presenca_"] [role="radiogroup"] label {width:100% !important; min-width:0 !important; box-sizing:border-box !important;}
+ .st-key-seletor_presencas_mobile label:has(input:checked) {background:#193650 !important; border-color:#193650 !important;}
+ .st-key-seletor_presencas_mobile label:has(input:checked) p {color:white !important;}
+ [class*="st-key-presenca_"] [role="radiogroup"] {display:grid !important; width:100% !important; grid-template-columns:repeat(3,minmax(0,1fr)) !important; gap:4px !important;}
+ [class*="st-key-presenca_"] [role="radiogroup"] label {width:100% !important; justify-content:center !important; padding:5px 2px !important;}
+ [class*="st-key-presenca_"] label:nth-child(1):has(input:checked) p {color:#237443 !important;}
+ [class*="st-key-presenca_"] label:nth-child(2):has(input:checked) p {color:#A92D36 !important;}
+ [class*="st-key-presenca_"] label:nth-child(3):has(input:checked) p {color:#896010 !important;}
+ [class*="st-key-historico_chamada_aberta_"] button {min-height:32px !important; padding:4px !important; box-shadow:none !important;}
+ [class*="st-key-historico_chamada_aberta_"] button p {font-size:.76rem !important; white-space:normal !important;}
+ [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] [class*="st-key-historico_chamada_aberta_"]) {gap:.35rem !important;}
+}
+/* V13: stretch radio widgets and their internal wrappers, preserving native controls. */
+@media (max-width: 767px) {
+ .st-key-seletor_presencas_mobile [data-testid="stRadio"],
+ [class*="st-key-presenca_"] [data-testid="stRadio"],
+ [data-testid="stRadio"].st-key-seletor_presencas_mobile,
+ [data-testid="stRadio"][class*="st-key-presenca_"],
+ [data-testid="stElementContainer"]:has([class*="st-key-presenca_"] [role="radiogroup"]) {
+   width:100% !important; max-width:100% !important; align-self:stretch !important;
+ }
+ .st-key-seletor_presencas_mobile [role="radiogroup"],
+ [class*="st-key-presenca_"] [role="radiogroup"] {
+   width:100% !important; max-width:none !important; min-width:0 !important;
+   flex:1 1 auto !important; box-sizing:border-box !important;
+ }
+ [class*="st-key-salvar_chamada_"] button {
+   background:#193650 !important; border-color:#193650 !important; color:#fff !important;
+ }
+ [class*="st-key-salvar_chamada_"] button p {color:#fff !important;}
+ [class*="st-key-salvar_chamada_"] button:is(:hover,:focus,:active) {background:#294d69 !important; color:#fff !important;}
+}
 </style>
 """, unsafe_allow_html=True)
 logo = Image.open("logo_pilates.png")
@@ -1177,38 +1299,36 @@ menu = st.session_state.menu_ativo
 def navegar_mobile(destino):
     if destino in opcoes_menu:
         trocar_menu(destino)
-        st.session_state["mobile_mais_aberto"] = False
-
-def abrir_mais_mobile():
-    st.session_state["mobile_mais_aberto"] = not st.session_state.get("mobile_mais_aberto", False)
 
 with st.container(key="mobile_header"):
     marca, texto_marca = st.columns([1, 4], gap="small")
-    marca.image(logo, width=42)
+    marca.image(logo, width=36)
     with texto_marca:
-        st.markdown("**Studio de Pilates**")
-        st.caption(f"{usuario[2]} · {perfil}")
+        st.markdown(
+            '<div class="mobile-brand-text"><div class="mobile-brand-title">Studio de Pilates</div>'
+            f'<div class="mobile-brand-user">{html.escape(str(usuario[2]))} · {html.escape(str(perfil))}</div></div>',
+            unsafe_allow_html=True
+        )
 
 with st.container(key="mobile_bottom"):
-    nav = st.columns(4, gap="small")
+    nav = st.columns(3, gap="small")
     for i, (rotulo, destino) in enumerate([
-        ("🏠 Início", "🏠 Início"), ("✅ Presenças", "✅ Presenças"),
-        ("📝 Recados", "📝 Anotações")
+        ("🏠\nInício", "🏠 Início"), ("✅\nPresenças", "✅ Presenças"),
+        ("📝\nRecados", "📝 Anotações")
     ]):
         if destino in opcoes_menu:
             nav[i].button(rotulo, key=f"mobile_nav_{i}", use_container_width=True,
                           on_click=navegar_mobile, args=(destino,),
                           type="primary" if menu == destino else "secondary")
-    nav[3].button("☰ Mais", key="mobile_nav_mais", use_container_width=True, on_click=abrir_mais_mobile)
 
-if menu == "🏠 Início" or st.session_state.get("mobile_mais_aberto", False):
+if menu == "🏠 Início":
     with st.container(key="mobile_shortcuts"):
         st.markdown("**Acesso rápido**")
         atalhos = [o for o in opcoes_menu if o != "🏠 Início"]
         for i in range(0, len(atalhos), 3):
             linha = st.columns(3, gap="small")
             for j, destino in enumerate(atalhos[i:i+3]):
-                linha[j].button(destino, key=f"mobile_atalho_{i+j}", use_container_width=True,
+                linha[j].button("⚙️ Usuários" if destino == "⚙️ Gerenciar usuários" else destino, key=f"mobile_atalho_{i+j}", use_container_width=True,
                                on_click=navegar_mobile, args=(destino,))
         if st.button("Sair da conta", key="mobile_sair", use_container_width=True):
             conn.close()
@@ -1251,22 +1371,26 @@ def instrutor_jose_mario(nome):
 
 def preparar_boletins():
     hoje_b = datetime.now(ZoneInfo("America/Bahia")).date()
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS controle_boletim_jm_inicio (
-            id INTEGER PRIMARY KEY,
-            data_inicio DATE NOT NULL
-        )
-    """)
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS conferencias_boletim_jm (
-            data_boletim DATE PRIMARY KEY,
-            chamadas BOOLEAN NOT NULL DEFAULT FALSE,
-            folhas BOOLEAN NOT NULL DEFAULT FALSE,
-            fotos BOOLEAN NOT NULL DEFAULT FALSE,
-            arquivo BOOLEAN NOT NULL DEFAULT FALSE,
-            atualizado_em TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
+    if not st.session_state.get('_v10_schema_1315'):
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS controle_boletim_jm_inicio (
+                id INTEGER PRIMARY KEY,
+                data_inicio DATE NOT NULL
+            )
+        """)
+        st.session_state['_v10_schema_1315'] = True
+    if not st.session_state.get('_v10_schema_1321'):
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS conferencias_boletim_jm (
+                data_boletim DATE PRIMARY KEY,
+                chamadas BOOLEAN NOT NULL DEFAULT FALSE,
+                folhas BOOLEAN NOT NULL DEFAULT FALSE,
+                fotos BOOLEAN NOT NULL DEFAULT FALSE,
+                arquivo BOOLEAN NOT NULL DEFAULT FALSE,
+                atualizado_em TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        st.session_state['_v10_schema_1321'] = True
     cursor.execute("""
         INSERT INTO controle_boletim_jm_inicio (id, data_inicio)
         VALUES (1, ?) ON CONFLICT (id) DO NOTHING
@@ -1342,6 +1466,49 @@ def mostrar_boletins_inicio():
                 st.caption(f"✅ {dia_b.strftime('%d/%m/%Y')} — conferido e arquivado")
 
 
+def consultar_chamadas_dia(data_aula, dia_semana):
+    # Usa os mesmos critérios do formulário e compara os IDs, não a soma
+    # de vagas. Uma reposição já realizada continua no histórico.
+    cursor.execute("""
+        WITH turmas_dia AS (
+            SELECT id, dias, horario, instrutor FROM turmas WHERE dias LIKE ?
+        ), esperados AS (
+            SELECT a.turma_id, a.id AS aluno_id
+            FROM alunos a JOIN turmas_dia t ON t.id = a.turma_id
+            WHERE NOT EXISTS (
+                SELECT 1 FROM trancamentos_matricula tm
+                WHERE tm.aluno_id = a.id AND tm.status = 'Ativo'
+                AND ? BETWEEN tm.data_inicio AND COALESCE(tm.data_fim_prevista, DATE '9999-12-31')
+            ) AND NOT EXISTS (
+                SELECT 1 FROM antecipacoes_aulas aa
+                WHERE aa.aluno_id = a.id AND aa.turma_original_id = a.turma_id
+                AND aa.data_original = ? AND aa.status = 'Realizada'
+            )
+            UNION
+            SELECT r.turma_reposicao_id, r.aluno_id FROM reposicoes r
+            WHERE r.data_reposicao = ? AND r.status = 'Agendada'
+            UNION
+            SELECT aa.turma_antecipada_id, aa.aluno_id FROM antecipacoes_aulas aa
+            WHERE aa.data_antecipada = ? AND aa.status = 'Agendada'
+        ), registrados AS (
+            SELECT DISTINCT turma_id, aluno_id FROM presencas WHERE data = ?
+        )
+        SELECT t.id, t.dias, t.horario, t.instrutor,
+            (SELECT COUNT(*) FROM esperados e WHERE e.turma_id = t.id),
+            0, 0,
+            (SELECT COUNT(*) FROM registrados p WHERE p.turma_id = t.id),
+            (SELECT COUNT(*) FROM esperados e WHERE e.turma_id = t.id
+                AND NOT EXISTS (SELECT 1 FROM registrados p
+                    WHERE p.turma_id = e.turma_id AND p.aluno_id = e.aluno_id))
+        FROM turmas_dia t ORDER BY t.horario
+    """, (f"%{dia_semana}%", *([str(data_aula)] * 5)))
+    return cursor.fetchall()
+
+
+def chamada_esta_finalizada(turma):
+    return turma[7] > 0 and turma[8] == 0
+
+
 def lembrar_boletim_chamada(data_aula, turmas_presenca, turmas_finalizadas):
     hoje_b = preparar_boletins()
     if data_aula > hoje_b:
@@ -1359,21 +1526,27 @@ def lembrar_boletim_chamada(data_aula, turmas_presenca, turmas_finalizadas):
 def preparar_anotacoes_recepcao():
     if perfil == "instrutor":
         return
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS anotacoes_recepcao (
-            id SERIAL PRIMARY KEY,
-            titulo TEXT NOT NULL,
-            mensagem TEXT NOT NULL,
-            data_aviso DATE NOT NULL,
-            urgente BOOLEAN NOT NULL DEFAULT FALSE,
-            concluida BOOLEAN NOT NULL DEFAULT FALSE,
-            criado_em TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            concluida_em TIMESTAMPTZ
-        )
-    """)
+    if not st.session_state.get('_v10_schema_1423'):
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS anotacoes_recepcao (
+                id SERIAL PRIMARY KEY,
+                titulo TEXT NOT NULL,
+                mensagem TEXT NOT NULL,
+                data_aviso DATE NOT NULL,
+                urgente BOOLEAN NOT NULL DEFAULT FALSE,
+                concluida BOOLEAN NOT NULL DEFAULT FALSE,
+                criado_em TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                concluida_em TIMESTAMPTZ
+            )
+        """)
+        st.session_state['_v10_schema_1423'] = True
 
-    cursor.execute("ALTER TABLE anotacoes_recepcao ADD COLUMN IF NOT EXISTS autor_id INTEGER")
-    cursor.execute("ALTER TABLE anotacoes_recepcao ADD COLUMN IF NOT EXISTS autor_nome TEXT")
+    if not st.session_state.get('_v10_schema_1436'):
+        cursor.execute("ALTER TABLE anotacoes_recepcao ADD COLUMN IF NOT EXISTS autor_id INTEGER")
+        st.session_state['_v10_schema_1436'] = True
+    if not st.session_state.get('_v10_schema_1437'):
+        cursor.execute("ALTER TABLE anotacoes_recepcao ADD COLUMN IF NOT EXISTS autor_nome TEXT")
+        st.session_state['_v10_schema_1437'] = True
 
 
 if perfil != 'instrutor':
@@ -1746,7 +1919,6 @@ elif perfil == 'instrutor' and menu != '📝 Anotações':
     st.stop()
 elif menu == "🏠 Início":
     st.title("Início")
-    preparar_anotacoes_recepcao()
     cursor.execute("""
         SELECT COUNT(*) FROM anotacoes_recepcao
         WHERE NOT concluida AND data_aviso <= ?
@@ -2726,7 +2898,6 @@ elif menu == "🏠 Início":
 
 elif menu == "📝 Anotações":
     st.title("Anotações da recepção")
-    preparar_anotacoes_recepcao()
     hoje_recados = datetime.now(ZoneInfo("America/Bahia")).date()
     st.caption("Deixe recados e tarefas para a equipe da recepção. Os avisos ficam salvos até serem concluídos.")
     cursor.execute("""
@@ -5267,7 +5438,7 @@ elif menu == "✅ Presenças":
     # =========================
     # QUADROS-RESUMO DE PRESENÇAS
     # =========================
-    hoje_quadro_presenca = date.today()
+    hoje_quadro_presenca = datetime.now(ZoneInfo("America/Bahia")).date()
 
     nomes_dias_quadro = {
         0: "Segunda",
@@ -5283,66 +5454,9 @@ elif menu == "✅ Presenças":
         hoje_quadro_presenca.weekday()
     ]
 
-    cursor.execute("""
-        SELECT
-            t.id,
-            (
-                SELECT COUNT(*)
-                FROM alunos a
-                WHERE a.turma_id = t.id
-                AND NOT EXISTS (
-                    SELECT 1
-                    FROM trancamentos_matricula tm
-                    WHERE tm.aluno_id = a.id
-                    AND tm.status = 'Ativo'
-                    AND ? BETWEEN
-                        tm.data_inicio
-                        AND COALESCE(
-                            tm.data_fim_prevista,
-                            DATE '9999-12-31'
-                        )
-                )
-            ) AS total_fixos,
-            (
-                SELECT COUNT(*)
-                FROM reposicoes r
-                WHERE r.turma_reposicao_id = t.id
-                AND r.data_reposicao = ?
-                AND r.status = 'Agendada'
-            ) AS total_reposicoes,
-            (
-                SELECT COUNT(DISTINCT p.aluno_id)
-                FROM presencas p
-                WHERE p.turma_id = t.id
-                AND p.data = ?
-            ) AS total_registrado
-        FROM turmas t
-        WHERE t.dias LIKE ?
-    """, (
-        str(hoje_quadro_presenca),
-        str(hoje_quadro_presenca),
-        str(hoje_quadro_presenca),
-        f"%{dia_quadro_presenca}%"
-    ))
-
-    turmas_hoje_quadro = cursor.fetchall()
-
-    total_turmas_hoje_quadro = 0
-    total_chamadas_finalizadas_quadro = 0
-
-    for turma_quadro in turmas_hoje_quadro:
-        esperado_quadro = (
-            (turma_quadro[1] or 0)
-            + (turma_quadro[2] or 0)
-        )
-
-        if esperado_quadro <= 0:
-            continue
-
-        total_turmas_hoje_quadro += 1
-
-        if (turma_quadro[3] or 0) >= esperado_quadro:
-            total_chamadas_finalizadas_quadro += 1
+    turmas_hoje_quadro = consultar_chamadas_dia(hoje_quadro_presenca, dia_quadro_presenca)
+    total_turmas_hoje_quadro = sum(1 for t in turmas_hoje_quadro if t[4] or t[7])
+    total_chamadas_finalizadas_quadro = sum(1 for t in turmas_hoje_quadro if chamada_esta_finalizada(t))
 
     chamadas_pendentes_hoje_quadro = max(
         total_turmas_hoje_quadro
@@ -5364,17 +5478,17 @@ elif menu == "✅ Presenças":
         col_pres_1, col_pres_2, col_pres_3 = st.columns(3)
 
         col_pres_1.metric(
-            "📋 Turmas de hoje",
+            "Turmas hoje",
             total_turmas_hoje_quadro
         )
 
         col_pres_2.metric(
-            "✅ Chamadas finalizadas",
+            "Finalizadas",
             total_chamadas_finalizadas_quadro
         )
 
         col_pres_3.metric(
-            "🔄 Reposições pendentes",
+            "Reposições",
             reposicoes_pendentes_quadro
         )
 
@@ -5398,6 +5512,8 @@ elif menu == "✅ Presenças":
                 "⏩ Adiantar aula"
             ],
             horizontal=True,
+            label_visibility="collapsed",
+            format_func=lambda v: "📋 Histórico" if v == "📋 Histórico de presenças" else v,
             key="secao_presencas"
         )
     # =========================
@@ -5417,7 +5533,9 @@ elif menu == "✅ Presenças":
         # =========================
         data_aula = st.date_input(
             "Data da aula",
-            key="presenca_data"
+            value=hoje_quadro_presenca,
+            key="presenca_data_bahia_v11",
+            format="DD/MM/YYYY"
         )
 
         dia_semana_numero = data_aula.weekday()
@@ -5439,66 +5557,7 @@ elif menu == "✅ Presenças":
         # =========================
         # TURMAS DO DIA
         # =========================
-        cursor.execute("""
-            SELECT
-                t.id,
-                t.dias,
-                t.horario,
-                t.instrutor,
-
-                (
-                    SELECT COUNT(*)
-                    FROM alunos a
-                    WHERE a.turma_id = t.id
-                    AND NOT EXISTS (
-                        SELECT 1
-                        FROM trancamentos_matricula tm
-                        WHERE tm.aluno_id = a.id
-                        AND tm.status = 'Ativo'
-                        AND ? BETWEEN
-                            tm.data_inicio
-                            AND COALESCE(
-                                tm.data_fim_prevista,
-                                DATE '9999-12-31'
-                            )
-                    )
-                ) AS total_fixos,
-
-                (
-                    SELECT COUNT(*)
-                    FROM reposicoes r
-                    WHERE r.turma_reposicao_id = t.id
-                    AND r.data_reposicao = ?
-                    AND r.status = 'Agendada'
-                ) AS total_reposicoes,
-
-                (
-                    SELECT COUNT(*)
-                    FROM antecipacoes_aulas aa
-                    WHERE aa.turma_antecipada_id = t.id
-                    AND aa.data_antecipada = ?
-                    AND aa.status = 'Agendada'
-                ) AS total_antecipacoes,
-
-                (
-                    SELECT COUNT(DISTINCT p.aluno_id)
-                    FROM presencas p
-                    WHERE p.turma_id = t.id
-                    AND p.data = ?
-                ) AS total_registrado
-
-            FROM turmas t
-            WHERE t.dias LIKE ?
-            ORDER BY t.horario
-        """, (
-            str(data_aula),
-            str(data_aula),
-            str(data_aula),
-            str(data_aula),
-            f"%{dia_semana_nome}%"
-        ))
-
-        turmas_presenca = cursor.fetchall()
+        turmas_presenca = consultar_chamadas_dia(data_aula, dia_semana_nome)
 
         if len(turmas_presenca) == 0:
             st.info(
@@ -5514,384 +5573,25 @@ elif menu == "✅ Presenças":
             turmas_finalizadas = []
 
             for turma in turmas_presenca:
-                turma_id = turma[0]
-
-                total_fixos = (
-                    turma[4]
-                    or 0
-                )
-
-                total_reposicoes_agendadas = (
-                    turma[5]
-                    or 0
-                )
-
-                total_antecipacoes_agendadas = (
-                    turma[6]
-                    or 0
-                )
-
-                total_registrado = (
-                    turma[7]
-                    or 0
-                )
-
-                total_esperado = (
-                    total_fixos
-                    + total_reposicoes_agendadas
-                    + total_antecipacoes_agendadas
-                )
-
-                chamada_finalizada = (
-                    total_esperado > 0
-                    and total_registrado >= total_esperado
-                )
-
-                if chamada_finalizada:
+                if chamada_esta_finalizada(turma):
                     turmas_finalizadas.append(turma)
-                else:
+                elif turma[4] > 0:
                     turmas_pendentes.append(turma)
 
             lembrar_boletim_chamada(data_aula, turmas_presenca, turmas_finalizadas)
 
-            # Se a turma aberta já foi finalizada,
-            # fecha automaticamente o formulário.
-            turma_aberta = st.session_state.get(
-                "turma_chamada_aberta"
-            )
-
-            ids_pendentes = [
-                turma[0]
-                for turma in turmas_pendentes
-            ]
-
-            if turma_aberta not in ids_pendentes:
-                st.session_state[
-                    "turma_chamada_aberta"
-                ] = None
-
-            # =========================
-            # CHAMADAS PENDENTES
-            # =========================
-            st.markdown(
-                f"### 🔴 Chamadas pendentes "
-                f"({len(turmas_pendentes)})"
-            )
-
-            if len(turmas_pendentes) == 0:
-                st.success(
-                    "✅ Todas as chamadas deste dia foram finalizadas."
+            ids_pendentes = [turma[0] for turma in turmas_pendentes]
+            st.markdown(f"**Chamadas pendentes ({len(ids_pendentes)})**")
+            if ids_pendentes:
+                rotulos_turmas = {t[0]: f"{t[2]} · {t[1]}" for t in turmas_pendentes}
+                chave_turmas = f"chamada_seletor_{data_aula}_{'_'.join(map(str, ids_pendentes))}"
+                st.session_state["turma_chamada_aberta"] = st.selectbox(
+                    "Horário da turma", ids_pendentes,
+                    format_func=lambda tid: rotulos_turmas[tid], key=chave_turmas
                 )
             else:
-                colunas_chamadas = st.columns(3)
-
-                for indice, turma in enumerate(
-                    turmas_pendentes
-                ):
-                    turma_id = turma[0]
-                    dias_turma = turma[1]
-                    horario_turma = turma[2]
-                    instrutor_turma = (
-                        turma[3]
-                        or "Não informado"
-                    )
-
-                    coluna = colunas_chamadas[
-                        indice % 3
-                    ]
-
-                    with coluna:
-                        with st.container(border=True):
-                            st.markdown(
-                                f"### 🕐 {horario_turma}"
-                            )
-                            st.caption(dias_turma)
-                            st.caption(
-                                f"👨‍🏫 {instrutor_turma}"
-                            )
-                            st.caption(
-                                "🔴 Chamada pendente"
-                            )
-
-                            if st.button(
-                                "Fazer chamada",
-                                key=(
-                                    f"abrir_chamada_"
-                                    f"{turma_id}_"
-                                    f"{data_aula}"
-                                ),
-                                use_container_width=True
-                            ):
-                                st.session_state[
-                                    "turma_chamada_aberta"
-                                ] = turma_id
-                                st.rerun()
-
-            # =========================
-            # CHAMADAS FINALIZADAS
-            # =========================
-            if (
-                "turma_finalizada_detalhes"
-                not in st.session_state
-            ):
-                st.session_state[
-                    "turma_finalizada_detalhes"
-                ] = None
-
-            if len(turmas_finalizadas) > 0:
-                with st.expander(
-                    f"✅ Chamadas finalizadas "
-                    f"({len(turmas_finalizadas)})",
-                    expanded=False
-                ):
-                    for turma in turmas_finalizadas:
-                        turma_id_finalizada = turma[0]
-                        dias_finalizada = turma[1]
-                        horario_finalizada = turma[2]
-
-                        with st.container(border=True):
-                            st.markdown(
-                                f"**🕐 {horario_finalizada}**"
-                            )
-
-                            st.caption(
-                                dias_finalizada
-                            )
-
-                            col_ver, col_excluir = st.columns(2)
-
-                            with col_ver:
-                                if st.button(
-                                    "👁️ Ver informações",
-                                    key=(
-                                        f"ver_chamada_finalizada_"
-                                        f"{turma_id_finalizada}_"
-                                        f"{data_aula}"
-                                    ),
-                                    use_container_width=True
-                                ):
-                                    chave_detalhes = (
-                                        turma_id_finalizada,
-                                        str(data_aula)
-                                    )
-
-                                    if (
-                                        st.session_state[
-                                            "turma_finalizada_detalhes"
-                                        ]
-                                        == chave_detalhes
-                                    ):
-                                        st.session_state[
-                                            "turma_finalizada_detalhes"
-                                        ] = None
-                                    else:
-                                        st.session_state[
-                                            "turma_finalizada_detalhes"
-                                        ] = chave_detalhes
-
-                            chave_exclusao = (
-                                f"confirmar_excluir_chamada_"
-                                f"{turma_id_finalizada}_"
-                                f"{data_aula}"
-                            )
-
-                            with col_excluir:
-                                if st.button(
-                                    "🗑️ Excluir chamada",
-                                    key=(
-                                        f"excluir_chamada_finalizada_"
-                                        f"{turma_id_finalizada}_"
-                                        f"{data_aula}"
-                                    ),
-                                    use_container_width=True
-                                ):
-                                    st.session_state[
-                                        chave_exclusao
-                                    ] = True
-
-                            if st.session_state.get(
-                                chave_exclusao,
-                                False
-                            ):
-                                st.warning(
-                                    "⚠️ Isso excluirá toda a chamada "
-                                    "desta turma nesta data."
-                                )
-
-                                col_confirmar, col_cancelar = (
-                                    st.columns(2)
-                                )
-
-                                with col_confirmar:
-                                    if st.button(
-                                        "✅ Confirmar exclusão",
-                                        key=(
-                                            f"confirmar_exclusao_chamada_"
-                                            f"{turma_id_finalizada}_"
-                                            f"{data_aula}"
-                                        ),
-                                        use_container_width=True
-                                    ):
-                                        # Remove reposições ainda não
-                                        # realizadas que nasceram de
-                                        # faltas justificadas desta chamada.
-                                        cursor.execute("""
-                                            DELETE FROM reposicoes
-                                            WHERE data_falta = ?
-                                            AND status IN (
-                                                'Pendente',
-                                                'Agendada'
-                                            )
-                                            AND aluno_id IN (
-                                                SELECT aluno_id
-                                                FROM presencas
-                                                WHERE turma_id = ?
-                                                AND data = ?
-                                                AND status =
-                                                    'Ausência justificada'
-                                            )
-                                        """, (
-                                            str(data_aula),
-                                            turma_id_finalizada,
-                                            str(data_aula)
-                                        ))
-
-                                        # Exclui todos os registros da
-                                        # chamada desta turma/data.
-                                        cursor.execute("""
-                                            DELETE FROM presencas
-                                            WHERE turma_id = ?
-                                            AND data = ?
-                                        """, (
-                                            turma_id_finalizada,
-                                            str(data_aula)
-                                        ))
-
-                                        conn.commit()
-
-                                        st.session_state.pop(
-                                            chave_exclusao,
-                                            None
-                                        )
-
-                                        st.session_state[
-                                            "turma_finalizada_detalhes"
-                                        ] = None
-
-                                        st.success(
-                                            "✅ Chamada excluída "
-                                            "com sucesso."
-                                        )
-
-                                        st.rerun()
-
-                                with col_cancelar:
-                                    if st.button(
-                                        "Cancelar",
-                                        key=(
-                                            f"cancelar_exclusao_chamada_"
-                                            f"{turma_id_finalizada}_"
-                                            f"{data_aula}"
-                                        ),
-                                        use_container_width=True
-                                    ):
-                                        st.session_state.pop(
-                                            chave_exclusao,
-                                            None
-                                        )
-                                        st.rerun()
-
-                            chave_atual = (
-                                turma_id_finalizada,
-                                str(data_aula)
-                            )
-
-                            if (
-                                st.session_state[
-                                    "turma_finalizada_detalhes"
-                                ]
-                                == chave_atual
-                            ):
-                                cursor.execute("""
-                                    SELECT
-                                        a.nome,
-                                        p.status,
-                                        p.instrutor_aula
-                                    FROM presencas p
-                                    INNER JOIN alunos a
-                                        ON p.aluno_id = a.id
-                                    WHERE p.turma_id = ?
-                                    AND p.data = ?
-                                    ORDER BY a.nome
-                                """, (
-                                    turma_id_finalizada,
-                                    str(data_aula)
-                                ))
-
-                                detalhes_chamada = (
-                                    cursor.fetchall()
-                                )
-
-                                if len(detalhes_chamada) == 0:
-                                    st.caption(
-                                        "Nenhuma informação "
-                                        "encontrada."
-                                    )
-
-                                else:
-                                    instrutores_chamada = []
-
-                                    for detalhe in detalhes_chamada:
-                                        instrutor_registro = (
-                                            detalhe[3]
-                                            or "Não informado"
-                                        )
-
-                                        if (
-                                            instrutor_registro
-                                            not in instrutores_chamada
-                                        ):
-                                            instrutores_chamada.append(
-                                                instrutor_registro
-                                            )
-
-                                    st.caption(
-                                        "👨‍🏫 Instrutor: "
-                                        + ", ".join(
-                                            instrutores_chamada
-                                        )
-                                    )
-
-                                    st.markdown(
-                                        "**Alunos:**"
-                                    )
-
-                                    for detalhe in detalhes_chamada:
-                                        aluno_id_detalhe = detalhe[0]
-                                        nome_aluno = detalhe[1]
-                                        status_aluno = detalhe[2]
-
-                                        col_nome_det, col_status_det = (
-                                            st.columns([2, 1])
-                                        )
-
-                                        if col_nome_det.button(
-                                            f"👤 {nome_aluno}",
-                                            key=(
-                                                f"historico_chamada_"
-                                                f"{aluno_id_detalhe}_"
-                                                f"{turma_id_finalizada}_"
-                                                f"{data_aula}"
-                                            ),
-                                            use_container_width=True
-                                        ):
-                                            abrir_historico_aluno(
-                                                aluno_id_detalhe
-                                            )
-
-                                        col_status_det.write(
-                                            status_aluno
-                                        )
+                st.session_state["turma_chamada_aberta"] = None
+                st.success("Todas as chamadas deste dia foram finalizadas.")
 
             turma_id_presenca = st.session_state.get(
                 "turma_chamada_aberta"
@@ -5909,14 +5609,6 @@ elif menu == "✅ Presenças":
                         break
 
                 if turma_selecionada:
-                    st.divider()
-
-                    st.markdown(
-                        f"## 🕐 {turma_selecionada[2]}"
-                    )
-                    st.caption(
-                        turma_selecionada[1]
-                    )
 
                     instrutor_padrao = (
                         turma_selecionada[3]
@@ -6061,7 +5753,7 @@ elif menu == "✅ Presenças":
                             "nessa turma."
                         )
                     else:
-                        st.subheader("Alunos")
+                        st.markdown("**Alunos**")
 
                         presencas_marcadas = []
 
@@ -6093,6 +5785,8 @@ elif menu == "✅ Presenças":
                                     "Ausência justificada"
                                 ],
                                 horizontal=True,
+                                label_visibility="collapsed",
+                                format_func=lambda v: "Justificada" if v == "Ausência justificada" else v,
                                 key=(
                                     f"presenca_"
                                     f"{turma_id_presenca}_"
@@ -6510,6 +6204,273 @@ elif menu == "✅ Presenças":
                             )
 
                             st.rerun()
+
+            # =========================
+            # CHAMADAS FINALIZADAS
+            # =========================
+            if (
+                "turma_finalizada_detalhes"
+                not in st.session_state
+            ):
+                st.session_state[
+                    "turma_finalizada_detalhes"
+                ] = None
+
+            if len(turmas_finalizadas) > 0:
+                with st.expander(
+                    f"✅ Chamadas finalizadas "
+                    f"({len(turmas_finalizadas)})",
+                    expanded=False
+                ):
+                    for turma in turmas_finalizadas:
+                        turma_id_finalizada = turma[0]
+                        dias_finalizada = turma[1]
+                        horario_finalizada = turma[2]
+
+                        with st.container(border=True):
+                            st.markdown(
+                                f"**🕐 {horario_finalizada}**"
+                            )
+
+                            st.caption(
+                                dias_finalizada
+                            )
+
+                            col_ver, col_excluir = st.columns(2)
+
+                            with col_ver:
+                                if st.button(
+                                    "👁️ Ver informações",
+                                    key=(
+                                        f"ver_chamada_finalizada_"
+                                        f"{turma_id_finalizada}_"
+                                        f"{data_aula}"
+                                    ),
+                                    use_container_width=True
+                                ):
+                                    chave_detalhes = (
+                                        turma_id_finalizada,
+                                        str(data_aula)
+                                    )
+
+                                    if (
+                                        st.session_state[
+                                            "turma_finalizada_detalhes"
+                                        ]
+                                        == chave_detalhes
+                                    ):
+                                        st.session_state[
+                                            "turma_finalizada_detalhes"
+                                        ] = None
+                                    else:
+                                        st.session_state[
+                                            "turma_finalizada_detalhes"
+                                        ] = chave_detalhes
+
+                            chave_exclusao = (
+                                f"confirmar_excluir_chamada_"
+                                f"{turma_id_finalizada}_"
+                                f"{data_aula}"
+                            )
+
+                            with col_excluir:
+                                if st.button(
+                                    "🗑️ Excluir chamada",
+                                    key=(
+                                        f"excluir_chamada_finalizada_"
+                                        f"{turma_id_finalizada}_"
+                                        f"{data_aula}"
+                                    ),
+                                    use_container_width=True
+                                ):
+                                    st.session_state[
+                                        chave_exclusao
+                                    ] = True
+
+                            if st.session_state.get(
+                                chave_exclusao,
+                                False
+                            ):
+                                st.warning(
+                                    "⚠️ Isso excluirá toda a chamada "
+                                    "desta turma nesta data."
+                                )
+
+                                col_confirmar, col_cancelar = (
+                                    st.columns(2)
+                                )
+
+                                with col_confirmar:
+                                    if st.button(
+                                        "✅ Confirmar exclusão",
+                                        key=(
+                                            f"confirmar_exclusao_chamada_"
+                                            f"{turma_id_finalizada}_"
+                                            f"{data_aula}"
+                                        ),
+                                        use_container_width=True
+                                    ):
+                                        # Remove reposições ainda não
+                                        # realizadas que nasceram de
+                                        # faltas justificadas desta chamada.
+                                        cursor.execute("""
+                                            DELETE FROM reposicoes
+                                            WHERE data_falta = ?
+                                            AND status IN (
+                                                'Pendente',
+                                                'Agendada'
+                                            )
+                                            AND aluno_id IN (
+                                                SELECT aluno_id
+                                                FROM presencas
+                                                WHERE turma_id = ?
+                                                AND data = ?
+                                                AND status =
+                                                    'Ausência justificada'
+                                            )
+                                        """, (
+                                            str(data_aula),
+                                            turma_id_finalizada,
+                                            str(data_aula)
+                                        ))
+
+                                        # Exclui todos os registros da
+                                        # chamada desta turma/data.
+                                        cursor.execute("""
+                                            DELETE FROM presencas
+                                            WHERE turma_id = ?
+                                            AND data = ?
+                                        """, (
+                                            turma_id_finalizada,
+                                            str(data_aula)
+                                        ))
+
+                                        conn.commit()
+
+                                        st.session_state.pop(
+                                            chave_exclusao,
+                                            None
+                                        )
+
+                                        st.session_state[
+                                            "turma_finalizada_detalhes"
+                                        ] = None
+
+                                        st.success(
+                                            "✅ Chamada excluída "
+                                            "com sucesso."
+                                        )
+
+                                        st.rerun()
+
+                                with col_cancelar:
+                                    if st.button(
+                                        "Cancelar",
+                                        key=(
+                                            f"cancelar_exclusao_chamada_"
+                                            f"{turma_id_finalizada}_"
+                                            f"{data_aula}"
+                                        ),
+                                        use_container_width=True
+                                    ):
+                                        st.session_state.pop(
+                                            chave_exclusao,
+                                            None
+                                        )
+                                        st.rerun()
+
+                            chave_atual = (
+                                turma_id_finalizada,
+                                str(data_aula)
+                            )
+
+                            if (
+                                st.session_state[
+                                    "turma_finalizada_detalhes"
+                                ]
+                                == chave_atual
+                            ):
+                                cursor.execute("""
+                                    SELECT
+                                        a.nome,
+                                        p.status,
+                                        p.instrutor_aula
+                                    FROM presencas p
+                                    INNER JOIN alunos a
+                                        ON p.aluno_id = a.id
+                                    WHERE p.turma_id = ?
+                                    AND p.data = ?
+                                    ORDER BY a.nome
+                                """, (
+                                    turma_id_finalizada,
+                                    str(data_aula)
+                                ))
+
+                                detalhes_chamada = (
+                                    cursor.fetchall()
+                                )
+
+                                if len(detalhes_chamada) == 0:
+                                    st.caption(
+                                        "Nenhuma informação "
+                                        "encontrada."
+                                    )
+
+                                else:
+                                    instrutores_chamada = []
+
+                                    for detalhe in detalhes_chamada:
+                                        instrutor_registro = (
+                                            detalhe[3]
+                                            or "Não informado"
+                                        )
+
+                                        if (
+                                            instrutor_registro
+                                            not in instrutores_chamada
+                                        ):
+                                            instrutores_chamada.append(
+                                                instrutor_registro
+                                            )
+
+                                    st.caption(
+                                        "👨‍🏫 Instrutor: "
+                                        + ", ".join(
+                                            instrutores_chamada
+                                        )
+                                    )
+
+                                    st.markdown(
+                                        "**Alunos:**"
+                                    )
+
+                                    for detalhe in detalhes_chamada:
+                                        aluno_id_detalhe = detalhe[0]
+                                        nome_aluno = detalhe[1]
+                                        status_aluno = detalhe[2]
+
+                                        col_nome_det, col_status_det = (
+                                            st.columns([2, 1])
+                                        )
+
+                                        if col_nome_det.button(
+                                            f"👤 {nome_aluno}",
+                                            key=(
+                                                f"historico_chamada_"
+                                                f"{aluno_id_detalhe}_"
+                                                f"{turma_id_finalizada}_"
+                                                f"{data_aula}"
+                                            ),
+                                            use_container_width=True
+                                        ):
+                                            abrir_historico_aluno(
+                                                aluno_id_detalhe
+                                            )
+
+                                        col_status_det.write(
+                                            status_aluno
+                                        )
+
 
     # =========================
     # ABA 2 - HISTÓRICO
@@ -7735,18 +7696,20 @@ elif menu == "✅ Presenças":
             "A vaga ficará disponível automaticamente no Mapa de vagas."
         )
 
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS ausencias_futuras
-            (
-                id SERIAL PRIMARY KEY,
-                aluno_id INTEGER NOT NULL,
-                turma_id INTEGER NOT NULL,
-                data DATE NOT NULL,
-                observacao TEXT,
-                criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE (aluno_id, data)
-            )
-        """)
+        if not st.session_state.get('_v10_schema_7745'):
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS ausencias_futuras
+                (
+                    id SERIAL PRIMARY KEY,
+                    aluno_id INTEGER NOT NULL,
+                    turma_id INTEGER NOT NULL,
+                    data DATE NOT NULL,
+                    observacao TEXT,
+                    criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE (aluno_id, data)
+                )
+            """)
+            st.session_state['_v10_schema_7745'] = True
 
         col_nova_ausencia, col_ausencias_registradas = st.columns(2)
 
@@ -7787,8 +7750,8 @@ elif menu == "✅ Presenças":
 
                     data_ausencia_futura = st.date_input(
                         "Data em que não virá",
-                        value=date.today(),
-                        min_value=date.today(),
+                        value=datetime.now(ZoneInfo("America/Bahia")).date(),
+                        min_value=datetime.now(ZoneInfo("America/Bahia")).date(),
                         key="data_ausencia_futura"
                     )
 
@@ -7974,24 +7937,29 @@ elif menu == "✅ Presenças":
         with col_ausencias_registradas:
             with st.container(border=True):
                 st.markdown("### 📋 Vagas já liberadas")
+                aviso_cancelamento = st.session_state.pop("aviso_cancelamento_ausencia", None)
+                if aviso_cancelamento:
+                    st.success(aviso_cancelamento)
 
                 cursor.execute("""
                     SELECT
                         af.id,
-                        a.nome,
+                        COALESCE(a.nome, 'Aluno ID ' || af.aluno_id::text),
                         af.data,
-                        t.dias,
-                        t.horario,
-                        af.observacao
+                        COALESCE(t.dias, 'Turma não encontrada'),
+                        COALESCE(t.horario, 'Sem horário'),
+                        af.observacao,
+                        af.aluno_id,
+                        t.id, a.id
                     FROM ausencias_futuras af
-                    INNER JOIN alunos a
+                    LEFT JOIN alunos a
                         ON a.id = af.aluno_id
-                    INNER JOIN turmas t
+                    LEFT JOIN turmas t
                         ON t.id = af.turma_id
                     WHERE af.data >= ?
                     ORDER BY af.data, t.horario, a.nome
                 """, (
-                    str(date.today()),
+                    str(datetime.now(ZoneInfo("America/Bahia")).date()),
                 ))
 
                 ausencias_futuras_registradas = cursor.fetchall()
@@ -8018,38 +7986,101 @@ elif menu == "✅ Presenças":
                                     f"📝 {ausencia_futura[5]}"
                                 )
 
-                            if st.button(
-                                "Cancelar liberação da vaga",
-                                key=(
-                                    f"cancelar_ausencia_futura_"
-                                    f"{ausencia_futura[0]}"
-                                ),
-                                use_container_width=True
-                            ):
-                                cursor.execute("""
-                                    DELETE FROM ausencias_futuras
-                                    WHERE id = ?
-                                """, (
-                                    ausencia_futura[0],
-                                ))
+                            if ausencia_futura[7] is None or ausencia_futura[8] is None:
+                                st.warning("Registro sem aluno ou turma vinculada. Revise o cadastro antes de cancelar.")
+                                continue
 
-                                cursor.execute("""
-                                    DELETE FROM reposicoes
-                                    WHERE aluno_id = (
-                                        SELECT id
-                                        FROM alunos
-                                        WHERE nome = ?
-                                        LIMIT 1
-                                    )
-                                    AND data_falta = ?
-                                    AND status IN ('Pendente', 'Agendada')
-                                    AND observacao LIKE 'Gerada por ausência futura%'
-                                """, (
-                                    ausencia_futura[1],
-                                    str(ausencia_futura[2])
-                                ))
+                            chave_cancelamento = f"cancelar_ausencia_futura_{ausencia_futura[0]}"
+                            if st.button("Cancelar ausência futura", key=chave_cancelamento,
+                                         use_container_width=True):
+                                st.session_state["confirmar_ausencia_id"] = ausencia_futura[0]
 
-                                st.rerun()
+                            if st.session_state.get("confirmar_ausencia_id") == ausencia_futura[0]:
+                                st.warning("A aula original será restabelecida. A reposição automática "
+                                           "pendente ou agendada desta ausência será removida. "
+                                           "Se a turma estiver cheia ou a reposição já tiver sido realizada, "
+                                           "o cancelamento será bloqueado.")
+                                if st.button("Voltar", key=chave_cancelamento + "_voltar"):
+                                    st.session_state.pop("confirmar_ausencia_id", None)
+                                    st.rerun()
+                                if st.button("Confirmar cancelamento", key=chave_cancelamento + "_confirmar",
+                                             use_container_width=True):
+                                    # Uma única instrução SQL: valida e remove somente os registros vinculados.
+                                    cursor.execute("""
+                                        WITH alvo AS (
+                                            SELECT af.*, COALESCE(t.limite_alunos, 4) AS limite
+                                            FROM ausencias_futuras af JOIN turmas t ON t.id = af.turma_id
+                                            WHERE af.id = ?
+                                        ), ocupantes AS (
+                                            SELECT a.id AS aluno_id FROM alunos a CROSS JOIN alvo f
+                                            WHERE a.turma_id = f.turma_id
+                                            AND NOT EXISTS (
+                                                SELECT 1 FROM ausencias_futuras af
+                                                WHERE af.aluno_id = a.id AND af.turma_id = f.turma_id
+                                                AND af.data = f.data AND af.id <> f.id
+                                            ) AND NOT EXISTS (
+                                                SELECT 1 FROM trancamentos_matricula tm
+                                                WHERE tm.aluno_id = a.id AND tm.status = 'Ativo'
+                                                AND f.data BETWEEN tm.data_inicio AND COALESCE(tm.data_fim_prevista, DATE '9999-12-31')
+                                            ) AND NOT EXISTS (
+                                                SELECT 1 FROM antecipacoes_aulas aa
+                                                WHERE aa.aluno_id = a.id AND aa.turma_original_id = f.turma_id
+                                                AND aa.data_original = f.data AND aa.status = 'Realizada'
+                                            )
+                                            UNION
+                                            SELECT f.aluno_id FROM alvo f
+                                            UNION
+                                            SELECT r.aluno_id FROM reposicoes r CROSS JOIN alvo f
+                                            WHERE r.turma_reposicao_id = f.turma_id AND r.data_reposicao = f.data
+                                            AND r.status IN ('Agendada', 'Realizada')
+                                            UNION
+                                            SELECT aa.aluno_id FROM antecipacoes_aulas aa CROSS JOIN alvo f
+                                            WHERE aa.turma_antecipada_id = f.turma_id AND aa.data_antecipada = f.data
+                                            AND aa.status IN ('Agendada', 'Realizada')
+                                        ), verificacao AS (
+                                            SELECT f.*,
+                                                (SELECT COUNT(*) FROM ocupantes) AS ocupacao,
+                                                EXISTS (SELECT 1 FROM reposicoes r WHERE r.aluno_id = f.aluno_id
+                                                    AND r.data_falta = f.data AND r.status = 'Realizada') AS realizada,
+                                                EXISTS (SELECT 1 FROM presencas p WHERE p.aluno_id = f.aluno_id
+                                                    AND p.data = f.data AND p.turma_id = f.turma_id) AS chamada_registrada
+                                            FROM alvo f
+                                        ), removida AS (
+                                            DELETE FROM ausencias_futuras af USING verificacao v
+                                            WHERE af.id = v.id AND v.ocupacao <= v.limite
+                                            AND NOT v.realizada AND NOT v.chamada_registrada
+                                            RETURNING af.aluno_id, af.data
+                                        ), repos_removidas AS (
+                                            DELETE FROM reposicoes r USING removida f
+                                            WHERE r.aluno_id = f.aluno_id AND r.data_falta = f.data
+                                            AND r.status IN ('Pendente', 'Agendada')
+                                            AND r.observacao LIKE 'Gerada por ausência futura%'
+                                            RETURNING r.id
+                                        )
+                                        SELECT v.ocupacao, v.limite, v.realizada, v.chamada_registrada,
+                                            (SELECT COUNT(*) FROM removida), (SELECT COUNT(*) FROM repos_removidas)
+                                        FROM verificacao v
+                                    """, (ausencia_futura[0],))
+                                    resultado = cursor.fetchone()
+                                    if not resultado:
+                                        st.warning("Ausência não encontrada. Atualize a tela.")
+                                    elif resultado[2]:
+                                        st.error("A reposição já foi realizada. Revise o histórico antes de cancelar.")
+                                    elif resultado[3]:
+                                        st.error("Já existe presença ou falta registrada nesta aula. Revise a chamada antes de cancelar.")
+                                    elif resultado[0] > resultado[1]:
+                                        st.error(f"Turma sem vaga: o retorno deixaria {resultado[0]} alunos para {resultado[1]} vagas. "
+                                                 "Reagende o encaixe de outro aluno antes de tentar novamente.")
+                                    elif resultado[4]:
+                                        st.session_state.pop("confirmar_ausencia_id", None)
+                                        st.session_state["aviso_cancelamento_ausencia"] = (
+                                            f"Ausência futura de {ausencia_futura[1]} cancelada. "
+                                            "Vaga original restabelecida. "
+                                            f"Reposições automáticas removidas: {resultado[5]}."
+                                        )
+                                        st.rerun()
+                                    else:
+                                        st.warning("Não foi possível cancelar. Atualize a tela e tente novamente.")
 
     elif secao_presencas == "⏩ Adiantar aula":
         st.subheader("⏩ Adiantar aula")
@@ -8498,18 +8529,20 @@ elif menu == "✅ Presenças":
 
         # A tabela continua existindo para preservar ausências futuras
         # que já tenham sido registradas anteriormente.
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS ausencias_futuras
-            (
-                id SERIAL PRIMARY KEY,
-                aluno_id INTEGER NOT NULL,
-                turma_id INTEGER NOT NULL,
-                data DATE NOT NULL,
-                observacao TEXT,
-                criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE (aluno_id, data)
-            )
-        """)
+        if not st.session_state.get('_v10_schema_8508'):
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS ausencias_futuras
+                (
+                    id SERIAL PRIMARY KEY,
+                    aluno_id INTEGER NOT NULL,
+                    turma_id INTEGER NOT NULL,
+                    data DATE NOT NULL,
+                    observacao TEXT,
+                    criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE (aluno_id, data)
+                )
+            """)
+            st.session_state['_v10_schema_8508'] = True
 
         conn.commit()
 
@@ -8524,7 +8557,7 @@ elif menu == "✅ Presenças":
                 key="horizonte_mapa_vagas"
             )
 
-        inicio_mapa_vagas = date.today()
+        inicio_mapa_vagas = datetime.now(ZoneInfo("America/Bahia")).date()
 
         fim_mapa_vagas = (
             inicio_mapa_vagas
@@ -8554,32 +8587,32 @@ elif menu == "✅ Presenças":
         turmas_mapa_vagas = cursor.fetchall()
 
         cursor.execute("""
-            SELECT
-                turma_id,
-                data,
-                COUNT(*)
-            FROM ausencias_futuras
-            WHERE data BETWEEN ? AND ?
-            GROUP BY turma_id, data
-        """, (
-            str(inicio_mapa_vagas),
-            str(fim_mapa_vagas)
-        ))
-
-        ausencias_por_turma_data = {
-            (r[0], str(r[1])[:10]): (r[2] or 0)
-            for r in cursor.fetchall()
-        }
+            SELECT af.turma_id, af.data, af.aluno_id,
+                   COALESCE(a.nome, 'Aluno ID ' || af.aluno_id::text), a.turma_id
+            FROM ausencias_futuras af
+            LEFT JOIN alunos a ON a.id = af.aluno_id
+            WHERE af.data BETWEEN ? AND ?
+            ORDER BY a.nome, af.aluno_id
+        """, (str(inicio_mapa_vagas), str(fim_mapa_vagas)))
+        ausencias_por_turma_data = {}
+        nomes_ausencias_mapa = {}
+        for turma_af, data_af, aluno_af, nome_af, turma_atual_af in cursor.fetchall():
+            chave_af = (turma_af, str(data_af)[:10])
+            if turma_atual_af == turma_af:
+                ausencias_por_turma_data[chave_af] = ausencias_por_turma_data.get(chave_af, 0) + 1
+                nomes_ausencias_mapa.setdefault(chave_af, {})[aluno_af] = f"{nome_af} — ausência futura"
 
         # Trancamentos também liberam a vaga temporariamente.
         cursor.execute("""
             SELECT
-                aluno_id,
-                turma_id,
-                data_inicio,
-                data_fim_prevista
-            FROM trancamentos_matricula
-            WHERE status = 'Ativo'
+                tm.aluno_id,
+                tm.turma_id,
+                tm.data_inicio,
+                tm.data_fim_prevista,
+                a.nome
+            FROM trancamentos_matricula tm
+            JOIN alunos a ON a.id = tm.aluno_id AND a.turma_id = tm.turma_id
+            WHERE tm.status = 'Ativo'
             AND data_inicio <= ?
             AND (
                 data_fim_prevista IS NULL
@@ -8717,9 +8750,12 @@ elif menu == "✅ Presenças":
                                 trancamento_mapa[0]
                             )
 
-                    liberadas_mapa += len(
-                        alunos_trancados_data
-                    )
+                    chave_liberacao = (turma_id_mapa, chave_data)
+                    nomes_liberacao = nomes_ausencias_mapa.setdefault(chave_liberacao, {})
+                    for tr in trancamentos_mapa_vagas:
+                        if tr[0] in alunos_trancados_data and tr[1] == turma_id_mapa:
+                            nomes_liberacao.setdefault(tr[0], f"{tr[4]} — trancamento")
+                    liberadas_mapa = len(nomes_liberacao)
 
                     repos_agendadas_mapa = int(
                         reposicoes_por_turma_data.get(
@@ -8796,92 +8832,53 @@ elif menu == "✅ Presenças":
                 "Sex", "Sáb", "Dom"
             ]
 
-            itens_disponibilidade = list(
-                disponibilidade_por_data.items()
-            )
-
-            st.caption(
-                "Visualização compacta: cada quadro mostra o total do dia e os horários com vaga."
-            )
-
-            # 4 quadros lado a lado para ficar mais compacto.
-            colunas_mapa = st.columns(4)
-
-            for indice_data, (
-                data_disp,
-                vagas_data
-            ) in enumerate(itens_disponibilidade):
-
-                total_vagas_data = sum(
-                    v[1]
-                    for v in vagas_data
+            st.caption("Horários disponíveis por dia. Os detalhes aparecem abaixo de cada horário.")
+            linhas_mapa = ["""<style>
+            .mapa-vagas-lista {display:flex;flex-direction:column;gap:6px;}
+            .mapa-vagas-dia {display:flex;align-items:flex-start;gap:12px;padding:9px 0;border-bottom:1px solid #a0a0a044;}
+            .mapa-vagas-data {flex:0 0 110px;font-weight:600;font-size:0.9rem;}
+            .mapa-vagas-total {display:block;font-size:0.75rem;font-weight:400;opacity:.8;}
+            .mapa-vagas-horarios {display:flex;flex:1;flex-wrap:wrap;gap:6px;min-width:0;}
+            .mapa-vagas-item {border:1px solid #a0a0a055;border-radius:7px;padding:5px 9px;min-width:110px;}
+            .mapa-vagas-num {background:#e1f2e5;color:#21633c;border-radius:4px;padding:2px 5px;font-size:.75rem;font-weight:600;white-space:nowrap;}
+            .mapa-vagas-detalhe {display:block;font-size:.72rem;line-height:1.35;opacity:.85;}
+            @media(max-width:600px){.mapa-vagas-dia{flex-direction:column;gap:5px;}.mapa-vagas-data{flex:auto;}.mapa-vagas-total{display:inline;margin-left:8px;}.mapa-vagas-item{min-width:100px;}}
+            </style><div class="mapa-vagas-lista">"""]
+            for data_disp, vagas_data in sorted(disponibilidade_por_data.items()):
+                total_vagas_data = sum(v[1] for v in vagas_data)
+                linhas_mapa.append(
+                    f'<div class="mapa-vagas-dia"><div class="mapa-vagas-data">'
+                    f'{nomes_semana_mapa[data_disp.weekday()]} {data_disp:%d/%m}'
+                    f'<span class="mapa-vagas-total">{total_vagas_data} vaga(s)</span></div>'
+                    '<div class="mapa-vagas-horarios">'
                 )
-
-                with colunas_mapa[indice_data % 4]:
-                    with st.container(border=True):
-                        st.markdown(
-                            f"**📅 {nomes_semana_mapa[data_disp.weekday()]} {data_disp.strftime('%d/%m')}**"
-                        )
-
-                        st.markdown(
-                            f"**Total:** {total_vagas_data} vaga(s)"
-                        )
-
-                        st.markdown("<div style='height: 4px;'></div>", unsafe_allow_html=True)
-
-                        for (
-                            turma_disp,
-                            vagas_disp,
-                            liberadas_disp,
-                            repos_disp,
-                            antecipacoes_disp
-                        ) in vagas_data:
-
-                            detalhes_vaga = []
-
-                            vagas_fixadas = max(
-                                int(turma_disp[4] or 4)
-                                - int(turma_disp[5] or 0),
-                                0
-                            )
-
-                            if vagas_fixadas > 0:
-                                detalhes_vaga.append(
-                                    f"{vagas_fixadas} fixa(s)"
-                                )
-
-                            if liberadas_disp > 0:
-                                detalhes_vaga.append(
-                                    f"{liberadas_disp} liberada(s)"
-                                )
-
-                            if repos_disp > 0:
-                                detalhes_vaga.append(
-                                    f"{repos_disp} rep."
-                                )
-
-                            if antecipacoes_disp > 0:
-                                detalhes_vaga.append(
-                                    f"{antecipacoes_disp} ant."
-                                )
-
-                            linha_resumo = (
-                                f"**🕐 {turma_disp[2]}**  \
-"
-                                f"{vagas_disp} vaga(s) • {turma_disp[1]}  \
-"
-                                f"<span style='font-size: 0.80rem; color: #6b7280;'>{turma_disp[3]}</span>"
-                            )
-
-                            st.markdown(
-                                linha_resumo,
-                                unsafe_allow_html=True
-                            )
-
-                            if detalhes_vaga:
-                                st.caption(
-                                    " • ".join(detalhes_vaga)
-                                )
+                for turma_disp, vagas_disp, liberadas_disp, repos_disp, antecipacoes_disp in vagas_data:
+                    detalhes_vaga = []
+                    vagas_fixadas = max(int(turma_disp[4] or 4) - int(turma_disp[5] or 0), 0)
+                    if vagas_fixadas > 0:
+                        detalhes_vaga.append(f"{vagas_fixadas} fixa(s)")
+                    if liberadas_disp > 0:
+                        detalhes_vaga.append(f"{liberadas_disp} liberada(s)")
+                    if repos_disp > 0:
+                        detalhes_vaga.append(f"{repos_disp} rep.")
+                    if antecipacoes_disp > 0:
+                        detalhes_vaga.append(f"{antecipacoes_disp} ant.")
+                    horario = html.escape(str(turma_disp[2]))
+                    dias = html.escape(str(turma_disp[1] or ""))
+                    detalhes = html.escape(" • ".join(detalhes_vaga))
+                    nomes_html = "".join(
+                        f'<span class="mapa-vagas-detalhe">👤 {html.escape(nome)}</span>'
+                        for nome in nomes_ausencias_mapa.get((turma_disp[0], str(data_disp)), {}).values()
+                    )
+                    linhas_mapa.append(
+                        f'<div class="mapa-vagas-item"><strong>{horario}</strong> '
+                        f'<span class="mapa-vagas-num">{vagas_disp} vaga(s)</span>'
+                        f'<span class="mapa-vagas-detalhe">{dias}</span>'
+                        f'<span class="mapa-vagas-detalhe">{detalhes}</span>{nomes_html}</div>'
+                    )
+                linhas_mapa.append('</div></div>')
+            linhas_mapa.append('</div>')
+            st.markdown("".join(linhas_mapa), unsafe_allow_html=True)
 
 
         # =========================
