@@ -11,6 +11,7 @@ import re
 import hashlib
 import hmac
 import secrets
+import html
 
 # Pasta onde está o app_supabase.py
 PASTA_APP = Path(__file__).resolve().parent
@@ -8794,92 +8795,49 @@ elif menu == "✅ Presenças":
                 "Sex", "Sáb", "Dom"
             ]
 
-            itens_disponibilidade = list(
-                disponibilidade_por_data.items()
-            )
-
-            st.caption(
-                "Visualização compacta: cada quadro mostra o total do dia e os horários com vaga."
-            )
-
-            # 4 quadros lado a lado para ficar mais compacto.
-            colunas_mapa = st.columns(4)
-
-            for indice_data, (
-                data_disp,
-                vagas_data
-            ) in enumerate(itens_disponibilidade):
-
-                total_vagas_data = sum(
-                    v[1]
-                    for v in vagas_data
+            st.caption("Horários disponíveis por dia. Os detalhes aparecem abaixo de cada horário.")
+            linhas_mapa = ["""<style>
+            .mapa-vagas-lista {display:flex;flex-direction:column;gap:6px;}
+            .mapa-vagas-dia {display:flex;align-items:flex-start;gap:12px;padding:9px 0;border-bottom:1px solid #a0a0a044;}
+            .mapa-vagas-data {flex:0 0 110px;font-weight:600;font-size:0.9rem;}
+            .mapa-vagas-total {display:block;font-size:0.75rem;font-weight:400;opacity:.8;}
+            .mapa-vagas-horarios {display:flex;flex:1;flex-wrap:wrap;gap:6px;min-width:0;}
+            .mapa-vagas-item {border:1px solid #a0a0a055;border-radius:7px;padding:5px 9px;min-width:110px;}
+            .mapa-vagas-num {background:#e1f2e5;color:#21633c;border-radius:4px;padding:2px 5px;font-size:.75rem;font-weight:600;white-space:nowrap;}
+            .mapa-vagas-detalhe {display:block;font-size:.72rem;line-height:1.35;opacity:.85;}
+            @media(max-width:600px){.mapa-vagas-dia{flex-direction:column;gap:5px;}.mapa-vagas-data{flex:auto;}.mapa-vagas-total{display:inline;margin-left:8px;}.mapa-vagas-item{min-width:100px;}}
+            </style><div class="mapa-vagas-lista">"""]
+            for data_disp, vagas_data in sorted(disponibilidade_por_data.items()):
+                total_vagas_data = sum(v[1] for v in vagas_data)
+                linhas_mapa.append(
+                    f'<div class="mapa-vagas-dia"><div class="mapa-vagas-data">'
+                    f'{nomes_semana_mapa[data_disp.weekday()]} {data_disp:%d/%m}'
+                    f'<span class="mapa-vagas-total">{total_vagas_data} vaga(s)</span></div>'
+                    '<div class="mapa-vagas-horarios">'
                 )
-
-                with colunas_mapa[indice_data % 4]:
-                    with st.container(border=True):
-                        st.markdown(
-                            f"**📅 {nomes_semana_mapa[data_disp.weekday()]} {data_disp.strftime('%d/%m')}**"
-                        )
-
-                        st.markdown(
-                            f"**Total:** {total_vagas_data} vaga(s)"
-                        )
-
-                        st.markdown("<div style='height: 4px;'></div>", unsafe_allow_html=True)
-
-                        for (
-                            turma_disp,
-                            vagas_disp,
-                            liberadas_disp,
-                            repos_disp,
-                            antecipacoes_disp
-                        ) in vagas_data:
-
-                            detalhes_vaga = []
-
-                            vagas_fixadas = max(
-                                int(turma_disp[4] or 4)
-                                - int(turma_disp[5] or 0),
-                                0
-                            )
-
-                            if vagas_fixadas > 0:
-                                detalhes_vaga.append(
-                                    f"{vagas_fixadas} fixa(s)"
-                                )
-
-                            if liberadas_disp > 0:
-                                detalhes_vaga.append(
-                                    f"{liberadas_disp} liberada(s)"
-                                )
-
-                            if repos_disp > 0:
-                                detalhes_vaga.append(
-                                    f"{repos_disp} rep."
-                                )
-
-                            if antecipacoes_disp > 0:
-                                detalhes_vaga.append(
-                                    f"{antecipacoes_disp} ant."
-                                )
-
-                            linha_resumo = (
-                                f"**🕐 {turma_disp[2]}**  \
-"
-                                f"{vagas_disp} vaga(s) • {turma_disp[1]}  \
-"
-                                f"<span style='font-size: 0.80rem; color: #6b7280;'>{turma_disp[3]}</span>"
-                            )
-
-                            st.markdown(
-                                linha_resumo,
-                                unsafe_allow_html=True
-                            )
-
-                            if detalhes_vaga:
-                                st.caption(
-                                    " • ".join(detalhes_vaga)
-                                )
+                for turma_disp, vagas_disp, liberadas_disp, repos_disp, antecipacoes_disp in vagas_data:
+                    detalhes_vaga = []
+                    vagas_fixadas = max(int(turma_disp[4] or 4) - int(turma_disp[5] or 0), 0)
+                    if vagas_fixadas > 0:
+                        detalhes_vaga.append(f"{vagas_fixadas} fixa(s)")
+                    if liberadas_disp > 0:
+                        detalhes_vaga.append(f"{liberadas_disp} liberada(s)")
+                    if repos_disp > 0:
+                        detalhes_vaga.append(f"{repos_disp} rep.")
+                    if antecipacoes_disp > 0:
+                        detalhes_vaga.append(f"{antecipacoes_disp} ant.")
+                    horario = html.escape(str(turma_disp[2]))
+                    dias = html.escape(str(turma_disp[1] or ""))
+                    detalhes = html.escape(" • ".join(detalhes_vaga))
+                    linhas_mapa.append(
+                        f'<div class="mapa-vagas-item"><strong>{horario}</strong> '
+                        f'<span class="mapa-vagas-num">{vagas_disp} vaga(s)</span>'
+                        f'<span class="mapa-vagas-detalhe">{dias}</span>'
+                        f'<span class="mapa-vagas-detalhe">{detalhes}</span></div>'
+                    )
+                linhas_mapa.append('</div></div>')
+            linhas_mapa.append('</div>')
+            st.markdown("".join(linhas_mapa), unsafe_allow_html=True)
 
 
         # =========================
