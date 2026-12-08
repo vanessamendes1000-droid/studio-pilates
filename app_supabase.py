@@ -1094,6 +1094,30 @@ def mostrar_cancelamento_ausencia(aid, aluno_id, turma_id, dia, origem):
         st.rerun()
 
 
+def mostrar_cancelamento_antecipacao(aid, aluno_id, turma_original, dia_original, turma_destino, dia_destino, origem):
+    cursor.execute("""SELECT status FROM presencas WHERE aluno_id=? AND turma_id=? AND data=?""", (aluno_id, turma_destino, str(dia_destino)))
+    registros = cursor.fetchall()
+    if registros:
+        st.warning("Existe registro na chamada do horário antecipado. Confira e corrija a chamada antes de cancelar; nenhuma presença será apagada automaticamente.")
+        return
+    cursor.execute("""SELECT COUNT(*) FROM reposicoes WHERE turma_reposicao_id=? AND data_reposicao=? AND status IN ('Agendada','Realizada')""", (turma_original, str(dia_original)))
+    conflitos = cursor.fetchone()[0]
+    cursor.execute("""SELECT COUNT(*) FROM antecipacoes_aulas WHERE turma_antecipada_id=? AND data_antecipada=? AND id<>? AND status IN ('Agendada','Realizada')""", (turma_original, str(dia_original), aid))
+    conflitos += cursor.fetchone()[0]
+    if conflitos:
+        st.warning("Há encaixes na turma original. Confira a capacidade antes de restaurar a vaga.")
+    confirma = st.checkbox("Confirmo o retorno à turma original e conferi os agendamentos", key=f"conf_ant_{origem}_{aid}")
+    if st.button("Cancelar antecipação e restaurar vaga", key=f"cancel_ant_{origem}_{aid}", disabled=not confirma):
+        cursor.execute("""UPDATE antecipacoes_aulas aa SET status='Cancelada'
+            WHERE aa.id=? AND aa.status IN ('Agendada','Realizada')
+            AND NOT EXISTS (SELECT 1 FROM presencas p WHERE p.aluno_id=aa.aluno_id AND p.turma_id=aa.turma_antecipada_id AND p.data=aa.data_antecipada)
+            RETURNING aa.id""", (aid,))
+        if cursor.fetchone():
+            st.rerun()
+        else:
+            st.warning("Não foi possível cancelar. O registro pode ter sido alterado ou a presença lançada.")
+
+
 def calcular_data_renovacao(
     data_inicio,
     texto_dias,
@@ -5492,6 +5516,7 @@ elif menu == "✅ Presenças":
                                 DATE '9999-12-31'
                             )
                     )
+                    AND NOT EXISTS (SELECT 1 FROM antecipacoes_aulas aa WHERE aa.aluno_id=a.id AND aa.turma_original_id=t.id AND aa.data_original=? AND aa.status IN ('Agendada','Realizada'))
                 ) AS total_fixos,
 
                 (
@@ -5521,6 +5546,7 @@ elif menu == "✅ Presenças":
             WHERE t.dias LIKE ?
             ORDER BY t.horario
         """, (
+            str(data_aula),
             str(data_aula),
             str(data_aula),
             str(data_aula),
@@ -6004,6 +6030,16 @@ elif menu == "✅ Presenças":
                             st.write(af_nome or f"Aluno #{af_aluno}")
                             mostrar_cancelamento_ausencia(af_id, af_aluno, turma_id_presenca, data_aula, "chamada")
 
+                    cursor.execute("""SELECT aa.id, aa.aluno_id, a.nome, aa.turma_antecipada_id, aa.data_antecipada
+                        FROM antecipacoes_aulas aa LEFT JOIN alunos a ON a.id=aa.aluno_id
+                        WHERE aa.turma_original_id=? AND aa.data_original=? AND aa.status IN ('Agendada','Realizada')""", (turma_id_presenca, str(data_aula)))
+                    antecipacoes_originais = cursor.fetchall()
+                    if antecipacoes_originais:
+                        st.markdown("### Aulas antecipadas desta turma")
+                        for ant_id, ant_aluno, ant_nome, ant_destino, ant_dia in antecipacoes_originais:
+                            st.write(f"{ant_nome or ant_aluno} — {ant_dia:%d/%m/%Y}")
+                            mostrar_cancelamento_antecipacao(ant_id, ant_aluno, turma_id_presenca, data_aula, ant_destino, ant_dia, "chamada")
+
                     # =========================
                     # ALUNOS FIXOS
                     # =========================
@@ -6029,7 +6065,7 @@ elif menu == "✅ Presenças":
                             WHERE aa.aluno_id = a.id
                             AND aa.turma_original_id = a.turma_id
                             AND aa.data_original = ?
-                            AND aa.status = 'Realizada'
+                            AND aa.status IN ('Agendada', 'Realizada')
                         )
                         ORDER BY a.nome
                     """, (
@@ -8416,72 +8452,32 @@ elif menu == "✅ Presenças":
 
         with col_ant_2:
             with st.container(border=True):
-                st.markdown("### Antecipações agendadas")
-
+                st.markdown("### Controle de antecipações")
+                filtro_ant = st.selectbox("Situação", ["Todas", "Agendada", "Realizada", "Cancelada"], key="filtro_hist_ant")
+                busca_ant = st.text_input("Pesquisar aluno", key="busca_hist_ant")
                 cursor.execute("""
-                    SELECT
-                        aa.id,
-                        aa.aluno_id,
-                        a.nome,
-                        aa.data_original,
-                        aa.data_antecipada,
-                        t.horario,
-                        t.dias,
-                        aa.status
+                    SELECT aa.id, aa.aluno_id, a.nome, aa.data_original,
+                           aa.data_antecipada, td.horario, td.dias, aa.status,
+                           tor.horario, aa.criado_em, aa.turma_original_id,
+                           aa.turma_antecipada_id
                     FROM antecipacoes_aulas aa
-                    INNER JOIN alunos a
-                        ON a.id = aa.aluno_id
-                    INNER JOIN turmas t
-                        ON t.id = aa.turma_antecipada_id
-                    WHERE aa.status = 'Agendada'
-                    ORDER BY aa.data_antecipada, t.horario
+                    LEFT JOIN alunos a ON a.id=aa.aluno_id
+                    LEFT JOIN turmas td ON td.id=aa.turma_antecipada_id
+                    LEFT JOIN turmas tor ON tor.id=aa.turma_original_id
+                    ORDER BY aa.data_antecipada DESC, td.horario
                 """)
-
-                antecipacoes_agendadas = cursor.fetchall()
-
-                if not antecipacoes_agendadas:
-                    st.caption(
-                        "Nenhuma aula antecipada agendada."
-                    )
-                else:
-                    for antecipacao in antecipacoes_agendadas:
-                        with st.expander(
-                            (
-                                f"⏩ {antecipacao[2]} | "
-                                f"{antecipacao[4].strftime('%d/%m/%Y')} "
-                                f"{antecipacao[5]}"
-                            ),
-                            expanded=False
-                        ):
-                            st.write(
-                                f"**Aula original:** "
-                                f"{antecipacao[3].strftime('%d/%m/%Y')}"
-                            )
-                            st.write(
-                                f"**Antecipação:** "
-                                f"{antecipacao[4].strftime('%d/%m/%Y')} "
-                                f"| {antecipacao[6]} - "
-                                f"{antecipacao[5]}"
-                            )
-
-                            if st.button(
-                                "Cancelar antecipação",
-                                key=(
-                                    f"cancelar_antecipacao_"
-                                    f"{antecipacao[0]}"
-                                ),
-                                use_container_width=True
-                            ):
-                                cursor.execute("""
-                                    UPDATE antecipacoes_aulas
-                                    SET status = 'Cancelada'
-                                    WHERE id = ?
-                                    AND status = 'Agendada'
-                                """, (
-                                    antecipacao[0],
-                                ))
-
-                                st.rerun()
+                registros_ant = [r for r in cursor.fetchall()
+                    if (filtro_ant == "Todas" or r[7] == filtro_ant)
+                    and busca_ant.casefold().strip() in str(r[2] or r[1]).casefold()]
+                if not registros_ant:
+                    st.caption("Nenhuma antecipação encontrada.")
+                for ant in registros_ant:
+                    with st.expander(f"{ant[2] or 'Aluno #' + str(ant[1])} | {ant[4]:%d/%m/%Y} | {ant[7]}"):
+                        st.write(f"**Aula original:** {ant[3]:%d/%m/%Y} | {ant[8] or 'Horário indisponível'}")
+                        st.write(f"**Novo horário:** {ant[4]:%d/%m/%Y} | {ant[5] or 'Horário indisponível'}")
+                        st.caption(f"Lançado em: {ant[9]:%d/%m/%Y %H:%M}" if ant[9] else "Lançamento sem data registrada")
+                        if ant[7] in ('Agendada', 'Realizada'):
+                            mostrar_cancelamento_antecipacao(ant[0], ant[1], ant[10], ant[3], ant[11], ant[4], "historico")
 
     # =========================
     # MAPA DE VAGAS
@@ -8556,8 +8552,13 @@ elif menu == "✅ Presenças":
             SELECT
                 turma_id,
                 data,
-                COUNT(*)
-            FROM ausencias_futuras
+                COUNT(DISTINCT aluno_id)
+            FROM (
+                SELECT turma_id, data, aluno_id FROM ausencias_futuras
+                UNION
+                SELECT turma_original_id, data_original, aluno_id FROM antecipacoes_aulas
+                WHERE status IN ('Agendada','Realizada')
+            ) liberacoes
             WHERE data BETWEEN ? AND ?
             GROUP BY turma_id, data
         """, (
@@ -8879,6 +8880,10 @@ elif menu == "✅ Presenças":
 
 
 elif menu == "💰 Financeiro":
+    if not st.session_state.get("financeiro_desconto_schema_v1"):
+        cursor.execute("ALTER TABLE financeiro ADD COLUMN IF NOT EXISTS valor_original NUMERIC(12,2)")
+        cursor.execute("ALTER TABLE financeiro ADD COLUMN IF NOT EXISTS observacao_desconto TEXT")
+        st.session_state["financeiro_desconto_schema_v1"] = True
     st.title("Financeiro")
 
     from datetime import date
@@ -9324,6 +9329,18 @@ elif menu == "💰 Financeiro":
                 f"Valor: R$ {valor:.2f}"
             )
 
+            valor_original = valor
+            aplicar_desconto = st.checkbox("Aplicar desconto pontual", key=f"desconto_ativo_{aluno_id_financeiro}_{plano}_{data_inicio_ciclo}_{valor_original}")
+            observacao_desconto = ""
+            if aplicar_desconto:
+                valor = st.number_input("Valor a receber (R$)", min_value=0.0,
+                    max_value=float(valor_original), value=float(valor_original), step=0.01,
+                    format="%.2f", key=f"desconto_valor_{aluno_id_financeiro}_{plano}_{data_inicio_ciclo}_{valor_original}")
+                observacao_desconto = st.text_area("Motivo do desconto (obrigatório)",
+                    key=f"desconto_motivo_{aluno_id_financeiro}_{plano}_{data_inicio_ciclo}_{valor_original}").strip()
+                st.metric("Desconto concedido", f"R$ {valor_original - valor:.2f}")
+                st.caption("Desconto exclusivo deste lançamento. O preço do plano e a quantidade de aulas não serão alterados.")
+
             forma_pagamento = st.selectbox(
                 "Forma de pagamento",
                 [
@@ -9384,7 +9401,8 @@ elif menu == "💰 Financeiro":
 
             if st.button(
                 "Salvar pagamento",
-                key="salvar_pagamento"
+                key="salvar_pagamento",
+                disabled=valor < valor_original and not observacao_desconto
             ):
                 cursor.execute("""
                     INSERT INTO financeiro
@@ -9398,9 +9416,9 @@ elif menu == "💰 Financeiro":
                         taxa_percentual,
                         valor_taxa,
                         valor_liquido,
-                        plano
+                        plano, valor_original, observacao_desconto
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     aluno_id_financeiro,
                     valor,
@@ -9411,7 +9429,7 @@ elif menu == "💰 Financeiro":
                     taxa_percentual,
                     valor_taxa,
                     valor_liquido,
-                    plano
+                    plano, valor_original, observacao_desconto
                 ))
 
                 conn.commit()
@@ -9437,7 +9455,7 @@ elif menu == "💰 Financeiro":
                 financeiro.status,
                 financeiro.valor_taxa,
                 financeiro.valor_liquido,
-                financeiro.plano
+                financeiro.plano, financeiro.valor_original, financeiro.observacao_desconto
             FROM financeiro
             INNER JOIN alunos
                 ON financeiro.aluno_id = alunos.id
@@ -9513,6 +9531,10 @@ elif menu == "💰 Financeiro":
                     f"{pagamento[5]} | "
                     f"{pagamento[6]}"
                 )
+                if pagamento[10] is not None and pagamento[10] > pagamento[2]:
+                    st.caption(f"Valor original: R$ {pagamento[10]:.2f} | Desconto: R$ {float(pagamento[10])-float(pagamento[2]):.2f}")
+                if pagamento[11]:
+                    st.text(f"Observação: {pagamento[11]}")
 
     # =========================
     # ABA 3 - EDITAR / EXCLUIR
@@ -9576,7 +9598,7 @@ elif menu == "💰 Financeiro":
                     forma_pagamento,
                     status,
                     taxa_percentual,
-                    plano
+                    plano, valor_original, observacao_desconto
                 FROM financeiro
                 WHERE id = ?
             """, (
@@ -9597,6 +9619,11 @@ elif menu == "💰 Financeiro":
                 )
             )
 
+            original_edicao = float(dados_financeiro[7]) if dados_financeiro[7] is not None else float(dados_financeiro[0] or 0)
+            st.caption(f"Valor de referência do lançamento: R$ {original_edicao:.2f}")
+            motivo_edicao = st.text_area("Observação / motivo do desconto", value=dados_financeiro[8] or "", key=f"editar_desconto_motivo_{lancamento_id}").strip()
+            if novo_valor < original_edicao and not motivo_edicao:
+                st.warning("Informe o motivo do desconto para salvar.")
             # =========================
             # DATAS
             # =========================
@@ -9764,7 +9791,7 @@ elif menu == "💰 Financeiro":
                 key=(
                     f"salvar_financeiro_"
                     f"{lancamento_id}"
-                )
+                ), disabled=novo_valor < original_edicao and not motivo_edicao
             ):
                 cursor.execute("""
                     UPDATE financeiro
@@ -9777,7 +9804,7 @@ elif menu == "💰 Financeiro":
                         taxa_percentual = ?,
                         valor_taxa = ?,
                         valor_liquido = ?,
-                        plano = ?
+                        plano = ?, valor_original = ?, observacao_desconto = ?
                     WHERE id = ?
                 """, (
                     novo_valor,
@@ -9788,7 +9815,7 @@ elif menu == "💰 Financeiro":
                     nova_taxa,
                     novo_valor_taxa,
                     novo_valor_liquido,
-                    novo_plano,
+                    novo_plano, original_edicao, motivo_edicao,
                     lancamento_id
                 ))
 
