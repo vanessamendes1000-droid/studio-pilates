@@ -1396,6 +1396,26 @@ def mostrar_boletins_inicio():
                 st.caption(f"✅ {dia_b.strftime('%d/%m/%Y')} — conferido e arquivado")
 
 
+# Controle explícito de conclusão, independente da composição atual da turma.
+if perfil != "instrutor":
+    if not st.session_state.get("schema_chamadas_finalizacao_v1"):
+        cursor.execute("""CREATE TABLE IF NOT EXISTS chamadas_finalizacao (
+            turma_id INTEGER NOT NULL, data DATE NOT NULL,
+            finalizada BOOLEAN NOT NULL DEFAULT FALSE,
+            usuario_nome TEXT, finalizada_em TIMESTAMPTZ,
+            PRIMARY KEY (turma_id, data))""")
+        st.session_state["schema_chamadas_finalizacao_v1"] = True
+
+def finalizacoes_periodo(inicio, fim):
+    cursor.execute("SELECT turma_id, data, finalizada, usuario_nome, finalizada_em FROM chamadas_finalizacao WHERE data BETWEEN ? AND ?", (str(inicio), str(fim)))
+    return {(r[0], str(r[1])[:10]): r[2:] for r in cursor.fetchall()}
+
+def registrar_finalizacao(turma, dia, concluida):
+    cursor.execute("""INSERT INTO chamadas_finalizacao (turma_id,data,finalizada,usuario_nome,finalizada_em)
+        VALUES (?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT (turma_id,data) DO UPDATE SET
+        finalizada=EXCLUDED.finalizada, usuario_nome=EXCLUDED.usuario_nome,
+        finalizada_em=EXCLUDED.finalizada_em""", (turma,str(dia),concluida,usuario[2]))
+
 def lembrar_boletim_chamada(data_aula, turmas_presenca, turmas_finalizadas):
     hoje_b = preparar_boletins()
     if data_aula > hoje_b:
@@ -2019,6 +2039,7 @@ elif menu == "🏠 Início":
             str(ontem_alerta)
         ))
 
+        conclusoes_alerta = finalizacoes_periodo(data_inicio_alerta_chamadas, ontem_alerta)
         registros_presencas_alerta = {}
 
         for registro in cursor.fetchall():
@@ -2156,13 +2177,9 @@ elif menu == "🏠 Início":
 
                     # Só considera finalizada quando todos
                     # os alunos esperados foram registrados.
-                    if (
-                        total_registrado_alerta
-                        < total_esperado_alerta
-                    ):
+                    if not conclusoes_alerta.get(chave_chamada, (False,))[0]:
                         faltam_registrar = (
-                            total_esperado_alerta
-                            - total_registrado_alerta
+                            max(0, total_esperado_alerta - total_registrado_alerta)
                         )
 
                         chamadas_pendentes_anteriores.append(
@@ -5384,18 +5401,20 @@ elif menu == "✅ Presenças":
     total_turmas_hoje_quadro = 0
     total_chamadas_finalizadas_quadro = 0
 
+    conclusoes_quadro = finalizacoes_periodo(hoje_quadro_presenca, hoje_quadro_presenca)
     for turma_quadro in turmas_hoje_quadro:
         esperado_quadro = (
             (turma_quadro[1] or 0)
             + (turma_quadro[2] or 0)
         )
 
-        if esperado_quadro <= 0:
+        concluida_quadro = conclusoes_quadro.get((turma_quadro[0], str(hoje_quadro_presenca)), (False,))[0]
+        if esperado_quadro <= 0 and not concluida_quadro and not turma_quadro[3]:
             continue
 
         total_turmas_hoje_quadro += 1
 
-        if (turma_quadro[3] or 0) >= esperado_quadro:
+        if concluida_quadro:
             total_chamadas_finalizadas_quadro += 1
 
     chamadas_pendentes_hoje_quadro = max(
@@ -5569,6 +5588,7 @@ elif menu == "✅ Presenças":
             turmas_pendentes = []
             turmas_finalizadas = []
 
+            conclusoes_dia = finalizacoes_periodo(data_aula, data_aula)
             for turma in turmas_presenca:
                 turma_id = turma[0]
 
@@ -5598,10 +5618,9 @@ elif menu == "✅ Presenças":
                     + total_antecipacoes_agendadas
                 )
 
-                chamada_finalizada = (
-                    total_esperado > 0
-                    and total_registrado >= total_esperado
-                )
+                chamada_finalizada = conclusoes_dia.get((turma_id, str(data_aula)), (False,))[0]
+                if not chamada_finalizada and total_esperado == 0 and total_registrado == 0:
+                    continue
 
                 if chamada_finalizada:
                     turmas_finalizadas.append(turma)
@@ -5666,7 +5685,7 @@ elif menu == "✅ Presenças":
                                 f"👨‍🏫 {instrutor_turma}"
                             )
                             st.caption(
-                                "🔴 Chamada pendente"
+                                "🟠 Registros salvos — conferir e finalizar" if turma[7] else "🔴 Não iniciada"
                             )
 
                             if st.button(
@@ -5751,7 +5770,14 @@ elif menu == "✅ Presenças":
                                 f"{data_aula}"
                             )
 
+                            meta = conclusoes_dia.get((turma_id_finalizada, str(data_aula)))
+                            if meta and meta[2]:
+                                st.caption(f"Finalizada por {meta[1]} em {meta[2].astimezone(ZoneInfo('America/Bahia')):%d/%m/%Y %H:%M}")
                             with col_excluir:
+                                if st.button("Reabrir chamada", key=f"reabrir_{turma_id_finalizada}_{data_aula}", use_container_width=True):
+                                    registrar_finalizacao(turma_id_finalizada, data_aula, False)
+                                    st.session_state["turma_chamada_aberta"] = turma_id_finalizada
+                                    st.rerun()
                                 if st.button(
                                     "🗑️ Excluir chamada",
                                     key=(
@@ -5823,6 +5849,7 @@ elif menu == "✅ Presenças":
                                             str(data_aula)
                                         ))
 
+                                        registrar_finalizacao(turma_id_finalizada, data_aula, False)
                                         conn.commit()
 
                                         st.session_state.pop(
@@ -6124,10 +6151,24 @@ elif menu == "✅ Presenças":
                         cursor.fetchall()
                     )
 
+                    cursor.execute("SELECT aluno_id, status, instrutor_aula FROM presencas WHERE turma_id=? AND data=?", (turma_id_presenca, str(data_aula)))
+                    registros_salvos = {r[0]: (r[1], r[2]) for r in cursor.fetchall()}
+                    ids_editaveis = {r[0] for r in alunos_turma + alunos_reposicao + alunos_antecipacao_chamada}
+                    outros_registros = {k:v for k,v in registros_salvos.items() if k not in ids_editaveis}
+                    if registros_salvos:
+                        st.info("Há registros já salvos. Confira antes de finalizar; registros de alunos fora da lista atual serão preservados.")
+                        for aid, (sit, _) in outros_registros.items():
+                            cursor.execute("SELECT nome FROM alunos WHERE id=?", (aid,))
+                            nome_reg = cursor.fetchone()
+                            st.write(f"{nome_reg[0] if nome_reg else aid} — {sit} (já salvo)")
+                    def indice_salvo(aid, opcoes):
+                        situacao = registros_salvos.get(aid, (None, None))[0]
+                        return opcoes.index(situacao) if situacao in opcoes else None
                     if (
                         len(alunos_turma) == 0
                         and len(alunos_reposicao) == 0
                         and len(alunos_antecipacao_chamada) == 0
+                        and not registros_salvos
                     ):
                         st.warning(
                             "Não há alunos cadastrados "
@@ -6166,6 +6207,7 @@ elif menu == "✅ Presenças":
                                     "Falta",
                                     "Ausência justificada"
                                 ],
+                                index=indice_salvo(aluno_id, ['Presente', 'Falta', 'Ausência justificada']),
                                 horizontal=True,
                                 key=(
                                     f"presenca_"
@@ -6234,7 +6276,8 @@ elif menu == "✅ Presenças":
                                         "Reposição",
                                         "Não compareceu"
                                     ],
-                                    horizontal=True,
+                                    index=indice_salvo(aluno_id, ['Reposição', 'Não compareceu']),
+                                horizontal=True,
                                     key=(
                                         f"reposicao_chamada_"
                                         f"{reposicao_id}_"
@@ -6285,7 +6328,8 @@ elif menu == "✅ Presenças":
                                         "Antecipação",
                                         "Não compareceu"
                                     ],
-                                    horizontal=True,
+                                    index=indice_salvo(aluno_id, ['Antecipação', 'Não compareceu']),
+                                horizontal=True,
                                     key=(
                                         f"antecipacao_chamada_"
                                         f"{antecipacao_id}_"
@@ -6317,6 +6361,9 @@ elif menu == "✅ Presenças":
                             ),
                             use_container_width=True
                         ):
+                            if any(item[3] is None for item in presencas_marcadas):
+                                st.error("Selecione a situação de todos os alunos antes de finalizar.")
+                                st.stop()
                             for item in presencas_marcadas:
                                 if item[3] == "Presente":
                                     cursor.execute("""SELECT 1 FROM ausencias_futuras af WHERE af.aluno_id=? AND af.turma_id=? AND af.data=?""", (item[0], item[1], item[2]))
@@ -6361,6 +6408,8 @@ elif menu == "✅ Presenças":
                                     cursor.fetchone()
                                 )
 
+                                if presenca_existente and registros_salvos.get(aluno_id, (None, None))[0] == status:
+                                    continue
                                 if presenca_existente:
                                     cursor.execute("""
                                         UPDATE presencas
@@ -6577,6 +6626,7 @@ elif menu == "✅ Presenças":
                                 str(data_aula)
                             ))
 
+                            registrar_finalizacao(turma_id_presenca, data_aula, True)
                             conn.commit()
 
                             st.session_state[
@@ -6997,6 +7047,7 @@ elif menu == "✅ Presenças":
                             presenca_id_excluir,
                         ))
 
+                        registrar_finalizacao(turma_id_excluir, data_excluir, False)
                         conn.commit()
 
                         st.session_state[
