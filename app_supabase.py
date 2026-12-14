@@ -1465,6 +1465,31 @@ def registrar_finalizacao(turma, dia, concluida):
         finalizada=EXCLUDED.finalizada, usuario_nome=EXCLUDED.usuario_nome,
         finalizada_em=EXCLUDED.finalizada_em""", (turma,str(dia),concluida,usuario[2]))
 
+def confirmar_chamada_historica(turma_id, dia, origem):
+    if perfil not in ('admin', 'auxiliar') or dia >= datetime.now(ZoneInfo('America/Bahia')).date():
+        return
+    cursor.execute("""SELECT p.aluno_id, COALESCE(a.nome, CAST(p.aluno_id AS TEXT)), p.status
+        FROM presencas p LEFT JOIN alunos a ON a.id=p.aluno_id
+        WHERE p.turma_id=? AND CAST(p.data AS DATE)=CAST(? AS DATE)
+        ORDER BY 2, 3""", (turma_id, str(dia)))
+    registros = cursor.fetchall()
+    if not registros:
+        st.caption("Nenhum registro encontrado nesta turma/data. Confira o boletim físico.")
+        return
+    validos = {'Presente','Falta','Ausência justificada','Reposição','Antecipação','Não compareceu'}
+    if any(r[2] not in validos for r in registros):
+        st.warning("Há situações não reconhecidas. Confira a chamada antes de confirmar.")
+        return
+    with st.expander("Conferir registros já salvos"):
+        for _, nome, situacao in registros:
+            st.write(f"{nome} — {situacao}")
+        chave = f"recuperar_{origem}_{turma_id}_{dia}"
+        ok = st.checkbox("Conferi o boletim e confirmo que a chamada foi concluída", key=chave+"_ok")
+        if st.button("Confirmar chamada já realizada", key=chave, disabled=not ok):
+            registrar_finalizacao(turma_id, dia, True)
+            st.rerun()
+
+
 def lembrar_boletim_chamada(data_aula, turmas_presenca, turmas_finalizadas):
     hoje_b = preparar_boletins()
     if data_aula > hoje_b:
@@ -1997,11 +2022,7 @@ elif menu == "🏠 Início":
     # NO TOPO DA PÁGINA INÍCIO
     # Conta somente a partir de 10/11/2026
     # =========================
-    data_inicio_alerta_chamadas = date(
-        2026,
-        11,
-        10
-    )
+    data_inicio_alerta_chamadas = hoje - timedelta(days=30)
 
     chamadas_pendentes_anteriores = []
 
@@ -2215,7 +2236,7 @@ elif menu == "🏠 Início":
                     )
 
                     # Turma sem ninguém previsto não gera alerta.
-                    if total_esperado_alerta <= 0:
+                    if total_esperado_alerta <= 0 and not registros_presencas_alerta.get(chave_chamada, 0):
                         continue
 
                     total_registrado_alerta = (
@@ -2239,7 +2260,8 @@ elif menu == "🏠 Início":
                                 horario_turma_alerta,
                                 total_registrado_alerta,
                                 total_esperado_alerta,
-                                faltam_registrar
+                                faltam_registrar,
+                                turma_id_alerta
                             )
                         )
 
@@ -2253,7 +2275,7 @@ elif menu == "🏠 Início":
             f"⚠️ Existem "
             f"{len(chamadas_pendentes_anteriores)} "
             f"chamada(s) de dias anteriores "
-            f"pendente(s) ou incompleta(s)."
+            f"sem confirmação de conclusão. Confira os registros existentes antes de refazer."
         )
 
         with st.expander(
@@ -2283,8 +2305,9 @@ elif menu == "🏠 Início":
                     f"| 🕐 {horario_pendente} "
                     f"| {dias_pendente} "
                     f"| {registrados_pendente}/"
-                    f"{esperados_pendente} registrados"
+                    f"{esperados_pendente} registrados (referência atual)"
                 )
+                confirmar_chamada_historica(chamada_pendente[6], data_pendente, "inicio")
 
         st.divider()
 
@@ -5737,6 +5760,9 @@ elif menu == "✅ Presenças":
                             st.caption(
                                 "🟠 Registros salvos — conferir e finalizar" if turma[7] else "🔴 Não iniciada"
                             )
+
+                            if turma[7]:
+                                confirmar_chamada_historica(turma_id, data_aula, "presencas")
 
                             if st.button(
                                 "Fazer chamada",
