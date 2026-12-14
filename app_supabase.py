@@ -1408,7 +1408,51 @@ if perfil != "instrutor":
 
 def finalizacoes_periodo(inicio, fim):
     cursor.execute("SELECT turma_id, data, finalizada, usuario_nome, finalizada_em FROM chamadas_finalizacao WHERE data BETWEEN ? AND ?", (str(inicio), str(fim)))
-    return {(r[0], str(r[1])[:10]): r[2:] for r in cursor.fetchall()}
+    resultado = {(r[0], str(r[1])[:10]): r[2:] for r in cursor.fetchall()}
+    # Compatibilidade com chamadas anteriores ao controle explícito.
+    # Não altera presenças, reposições ou finalizações existentes.
+    cursor.execute("""
+        WITH salvas AS (
+            SELECT DISTINCT turma_id, data FROM presencas
+            WHERE data BETWEEN ? AND ?
+            AND status IN ('Presente','Falta','Ausência justificada','Reposição','Antecipação','Não compareceu')
+        ), esperados AS (
+            SELECT s.turma_id, s.data, a.id AS aluno_id
+            FROM salvas s JOIN alunos a ON a.turma_id=s.turma_id
+            WHERE NOT EXISTS (
+                SELECT 1 FROM trancamentos_matricula tm
+                WHERE tm.aluno_id=a.id AND tm.turma_id=s.turma_id
+                AND tm.status IN ('Ativo','Encerrado','Destrancado')
+                AND s.data BETWEEN tm.data_inicio AND COALESCE(tm.data_destrancamento,tm.data_fim_prevista,DATE '9999-12-31')
+            ) AND NOT EXISTS (
+                SELECT 1 FROM antecipacoes_aulas aa WHERE aa.aluno_id=a.id
+                AND aa.turma_original_id=s.turma_id AND aa.data_original=s.data
+                AND aa.status IN ('Agendada','Realizada')
+            ) AND NOT EXISTS (
+                SELECT 1 FROM ausencias_futuras af WHERE af.aluno_id=a.id
+                AND af.turma_id=s.turma_id AND af.data=s.data
+            )
+            UNION
+            SELECT s.turma_id,s.data,r.aluno_id FROM salvas s JOIN reposicoes r
+            ON r.turma_reposicao_id=s.turma_id AND r.data_reposicao=s.data
+            WHERE r.status IN ('Agendada','Realizada')
+            UNION
+            SELECT s.turma_id,s.data,aa.aluno_id FROM salvas s JOIN antecipacoes_aulas aa
+            ON aa.turma_antecipada_id=s.turma_id AND aa.data_antecipada=s.data
+            WHERE aa.status IN ('Agendada','Realizada')
+        )
+        SELECT s.turma_id,s.data FROM salvas s
+        WHERE NOT EXISTS (
+            SELECT 1 FROM esperados e WHERE e.turma_id=s.turma_id AND e.data=s.data
+            AND NOT EXISTS (SELECT 1 FROM presencas p WHERE p.turma_id=e.turma_id
+                AND p.data=e.data AND p.aluno_id=e.aluno_id
+                AND p.status IN ('Presente','Falta','Ausência justificada','Reposição','Antecipação','Não compareceu'))
+        )
+    """, (str(inicio), str(fim)))
+    for turma_id, dia in cursor.fetchall():
+        # Uma reabertura explícita sempre prevalece sobre a inferência.
+        resultado.setdefault((turma_id, str(dia)[:10]), (True, None, None))
+    return resultado
 
 def registrar_finalizacao(turma, dia, concluida):
     cursor.execute("""INSERT INTO chamadas_finalizacao (turma_id,data,finalizada,usuario_nome,finalizada_em)
@@ -2039,10 +2083,11 @@ elif menu == "🏠 Início":
             str(ontem_alerta)
         ))
 
+        registros_brutos_alerta = cursor.fetchall()
         conclusoes_alerta = finalizacoes_periodo(data_inicio_alerta_chamadas, ontem_alerta)
         registros_presencas_alerta = {}
 
-        for registro in cursor.fetchall():
+        for registro in registros_brutos_alerta:
             chave = (
                 registro[0],
                 str(registro[1])[:10]
@@ -5773,6 +5818,8 @@ elif menu == "✅ Presenças":
                             meta = conclusoes_dia.get((turma_id_finalizada, str(data_aula)))
                             if meta and meta[2]:
                                 st.caption(f"Finalizada por {meta[1]} em {meta[2].astimezone(ZoneInfo('America/Bahia')):%d/%m/%Y %H:%M}")
+                            if meta and not meta[2]:
+                                st.caption("Chamada antiga reconhecida pelos registros salvos; confira se necessário.")
                             with col_excluir:
                                 if st.button("Reabrir chamada", key=f"reabrir_{turma_id_finalizada}_{data_aula}", use_container_width=True):
                                     registrar_finalizacao(turma_id_finalizada, data_aula, False)
