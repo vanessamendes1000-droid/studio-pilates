@@ -984,6 +984,122 @@ st.sidebar.markdown(
     """,
     unsafe_allow_html=True
 )
+# Calendário único de fechamento: dias avulsos legados + períodos inclusivos.
+# A tabela de períodos não modifica os registros antigos de dias_sem_aula.
+if not st.session_state.get("schema_periodos_sem_aula_v1"):
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS periodos_sem_aula (
+            id SERIAL PRIMARY KEY,
+            data_inicio DATE NOT NULL,
+            data_fim DATE NOT NULL,
+            motivo TEXT NOT NULL,
+            observacao TEXT,
+            criado_em TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+            CHECK (data_fim >= data_inicio),
+            UNIQUE (data_inicio, data_fim)
+        )
+    """)
+    st.session_state["schema_periodos_sem_aula_v1"] = True
+
+def converter_data_calendario(valor):
+    if isinstance(valor, datetime):
+        return valor.date()
+    if isinstance(valor, date):
+        return valor
+    return date.fromisoformat(str(valor)[:10])
+
+def datas_do_periodo(inicio, fim):
+    if fim < inicio:
+        return set()
+    return {inicio + timedelta(days=i) for i in range((fim - inicio).days + 1)}
+
+_calendario_sem_aula_run = None
+
+def calendario_sem_aula():
+    """Datas efetivamente fechadas, sem contar duas vezes as sobreposições."""
+    global _calendario_sem_aula_run
+    if _calendario_sem_aula_run is None:
+        cursor.execute("SELECT data FROM dias_sem_aula")
+        dias_avulsos = cursor.fetchall()
+        cursor.execute("SELECT data_inicio, data_fim FROM periodos_sem_aula")
+        periodos = cursor.fetchall()
+        fechados = set()
+        for (valor,) in dias_avulsos:
+            try:
+                fechados.add(converter_data_calendario(valor))
+            except (ValueError, TypeError):
+                continue
+        for inicio, fim in periodos:
+            fechados.update(datas_do_periodo(converter_data_calendario(inicio), converter_data_calendario(fim)))
+        _calendario_sem_aula_run = fechados
+    return _calendario_sem_aula_run
+
+def conflitos_fechamento(inicio, fim, novas_datas):
+    """Não cancela agendamentos, não apaga presenças nem altera pagamentos."""
+    if not novas_datas:
+        return []
+    parametros = (str(inicio), str(fim))
+    conflitos = []
+    consultas = [
+        ("Chamada registrada", """SELECT p.data, a.nome, p.status
+            FROM presencas p LEFT JOIN alunos a ON a.id=p.aluno_id
+            WHERE p.data BETWEEN ? AND ?"""),
+        ("Reposição", """SELECT r.data_reposicao, a.nome, r.status
+            FROM reposicoes r LEFT JOIN alunos a ON a.id=r.aluno_id
+            WHERE r.data_reposicao BETWEEN ? AND ? AND r.status IN ('Agendada','Realizada')"""),
+        ("Aula original de antecipação", """SELECT aa.data_original, a.nome, aa.status
+            FROM antecipacoes_aulas aa LEFT JOIN alunos a ON a.id=aa.aluno_id
+            WHERE aa.data_original BETWEEN ? AND ? AND aa.status IN ('Agendada','Realizada')"""),
+        ("Horário antecipado", """SELECT aa.data_antecipada, a.nome, aa.status
+            FROM antecipacoes_aulas aa LEFT JOIN alunos a ON a.id=aa.aluno_id
+            WHERE aa.data_antecipada BETWEEN ? AND ? AND aa.status IN ('Agendada','Realizada')"""),
+        ("Ausência futura", """SELECT af.data, a.nome, 'Registrada'
+            FROM ausencias_futuras af LEFT JOIN alunos a ON a.id=af.aluno_id
+            WHERE af.data BETWEEN ? AND ?"""),
+    ]
+    for tipo, sql in consultas:
+        cursor.execute(sql, parametros)
+        for dia, aluno, situacao in cursor.fetchall():
+            dia = converter_data_calendario(dia)
+            if dia in novas_datas:
+                conflitos.append((dia, tipo, aluno or "Aluno não identificado", situacao))
+    return sorted(conflitos, key=lambda item: (item[0], item[1], item[2]))
+
+def validar_fechamento(inicio, fim, motivo, periodo_id=None, avulso=False):
+    if fim < inicio:
+        st.error("A data final precisa ser igual ou posterior à data inicial.")
+        return False
+    if (fim - inicio).days > 365:
+        st.error("Cadastre no máximo 366 dias por período.")
+        return False
+    if not motivo.strip():
+        st.error("Informe o motivo do fechamento.")
+        return False
+    if avulso and inicio in calendario_sem_aula():
+        st.info("Esta data já está cadastrada como dia sem aula.")
+        return False
+    if not avulso:
+        if periodo_id is None:
+            cursor.execute("SELECT id FROM periodos_sem_aula WHERE data_inicio <= ? AND data_fim >= ?", (str(fim), str(inicio)))
+        else:
+            cursor.execute("SELECT id FROM periodos_sem_aula WHERE data_inicio <= ? AND data_fim >= ? AND id <> ?", (str(fim), str(inicio), periodo_id))
+        if cursor.fetchone():
+            st.warning("Já existe um período que coincide com essas datas. Edite o período cadastrado em vez de duplicá-lo.")
+            return False
+    novas_datas = datas_do_periodo(inicio, fim) - calendario_sem_aula()
+    try:
+        conflitos = conflitos_fechamento(inicio, fim, novas_datas)
+    except (pg8000.dbapi.Error, ValueError, TypeError):
+        st.error("Não foi possível verificar os agendamentos. Nenhum fechamento foi salvo. Tente novamente.")
+        return False
+    if conflitos:
+        st.warning("Há registros nas datas que seriam bloqueadas. Confira e regularize os agendamentos/ausências antes de fechar. Nenhum registro foi alterado.")
+        for dia, tipo, aluno, situacao in conflitos:
+            st.write(f"{dia:%d/%m/%Y} · {tipo} · {aluno} · {situacao}")
+        return False
+    return True
+
+
 def obter_dias_semana(texto_dias):
     if not texto_dias:
         return []
@@ -1332,8 +1448,7 @@ def preparar_boletins():
     for dias, nome in cursor.fetchall():
         if instrutor_jose_mario(nome):
             dias_jm.update(obter_dias_semana(dias))
-    cursor.execute("SELECT data FROM dias_sem_aula")
-    fechados = {str(r[0])[:10] for r in cursor.fetchall()}
+    fechados = {d.isoformat() for d in calendario_sem_aula()}
     cursor.execute("SELECT DISTINCT data, instrutor_aula FROM presencas WHERE data >= ? AND data <= ?", (str(inicio_b), str(hoje_b)))
     dias_dados = {str(r[0])[:10] for r in cursor.fetchall() if instrutor_jose_mario(r[1])}
     cursor.execute("SELECT data_boletim FROM conferencias_boletim_jm")
@@ -1365,7 +1480,7 @@ def mostrar_boletins_inicio():
         WHERE NOT (chamadas AND folhas AND fotos AND arquivo)
         ORDER BY data_boletim DESC
     """)
-    pendencias = cursor.fetchall()
+    pendencias = [r for r in cursor.fetchall() if converter_data_calendario(r[0]) not in calendario_sem_aula()]
     resumo_boletim = (
         f"📋 Boletim José Mário · {len(pendencias)} dia(s) pendente(s)"
         if pendencias else "📋 Boletim José Mário · Em dia"
@@ -1736,18 +1851,9 @@ elif perfil == 'instrutor' and menu == '✅ Presenças':
             for r in cursor.fetchall()
         }
 
-        cursor.execute("""
-            SELECT data
-            FROM dias_sem_aula
-            WHERE data BETWEEN ? AND ?
-        """, (
-            str(inicio_mapa_vagas),
-            str(fim_mapa_vagas)
-        ))
-
         dias_sem_aula_mapa = {
-            str(r[0])[:10]
-            for r in cursor.fetchall()
+            dia.isoformat() for dia in calendario_sem_aula()
+            if inicio_mapa_vagas <= dia <= fim_mapa_vagas
         }
 
         disponibilidade_por_data = {}
@@ -2029,28 +2135,7 @@ elif menu == "🏠 Início":
     ontem_alerta = hoje - timedelta(days=1)
 
     # Dias em que não houve aula
-    cursor.execute("""
-        SELECT data
-        FROM dias_sem_aula
-    """)
-
-    dias_sem_aula_alerta = set()
-
-    for registro_dia_sem_aula in cursor.fetchall():
-        valor_data = registro_dia_sem_aula[0]
-
-        if isinstance(valor_data, date):
-            dias_sem_aula_alerta.add(valor_data)
-        else:
-            try:
-                dias_sem_aula_alerta.add(
-                    datetime.strptime(
-                        str(valor_data)[:10],
-                        "%Y-%m-%d"
-                    ).date()
-                )
-            except Exception:
-                pass
+    dias_sem_aula_alerta = calendario_sem_aula()
 
     if ontem_alerta >= data_inicio_alerta_chamadas:
 
@@ -2376,30 +2461,7 @@ elif menu == "🏠 Início":
     # =========================
     # DIAS SEM AULA USADOS NAS RENOVAÇÕES
     # =========================
-    cursor.execute("""
-        SELECT data
-        FROM dias_sem_aula
-    """)
-
-    dias_sem_aula_inicio = set()
-
-    for registro_dia_sem_aula in cursor.fetchall():
-        valor_dia_sem_aula = registro_dia_sem_aula[0]
-
-        if isinstance(valor_dia_sem_aula, date):
-            dias_sem_aula_inicio.add(
-                valor_dia_sem_aula
-            )
-        else:
-            try:
-                dias_sem_aula_inicio.add(
-                    datetime.strptime(
-                        str(valor_dia_sem_aula)[:10],
-                        "%Y-%m-%d"
-                    ).date()
-                )
-            except Exception:
-                pass
+    dias_sem_aula_inicio = calendario_sem_aula()
 
     renovacoes_atrasadas = []
     renovacoes_hoje = []
@@ -4111,22 +4173,7 @@ elif menu == "👥 Alunos":
                 # =========================
                 # DIAS SEM AULA
                 # =========================
-                cursor.execute("""
-                    SELECT data
-                    FROM dias_sem_aula
-                """)
-
-                dias_sem_aula_banco = cursor.fetchall()
-
-                dias_sem_aula_historico = set()
-
-                for dia in dias_sem_aula_banco:
-                    dias_sem_aula_historico.add(
-                        datetime.strptime(
-                            dia[0],
-                            "%Y-%m-%d"
-                        ).date()
-                    )
+                dias_sem_aula_historico = calendario_sem_aula()
 
                 # =========================
                 # PAGAMENTOS / CICLOS
@@ -5411,7 +5458,7 @@ elif menu == "✅ Presenças":
     # =========================
     # QUADROS-RESUMO DE PRESENÇAS
     # =========================
-    hoje_quadro_presenca = date.today()
+    hoje_quadro_presenca = datetime.now(ZoneInfo("America/Bahia")).date()
 
     nomes_dias_quadro = {
         0: "Segunda",
@@ -5470,6 +5517,9 @@ elif menu == "✅ Presenças":
     ))
 
     turmas_hoje_quadro = cursor.fetchall()
+    if hoje_quadro_presenca in calendario_sem_aula():
+        turmas_hoje_quadro = []
+        st.info("Hoje é um dia sem aula. Não haverá chamadas pendentes.")
 
     total_turmas_hoje_quadro = 0
     total_chamadas_finalizadas_quadro = 0
@@ -5563,8 +5613,12 @@ elif menu == "✅ Presenças":
         # =========================
         data_aula = st.date_input(
             "Data da aula",
+            value=hoje_quadro_presenca,
             key="presenca_data"
         )
+        if data_aula in calendario_sem_aula():
+            st.info("Data cadastrada como dia sem aula. Nenhuma chamada deve ser lançada.")
+            st.stop()
 
         dia_semana_numero = data_aula.weekday()
 
@@ -7497,8 +7551,11 @@ elif menu == "✅ Presenças":
                                 }
 
                                 turmas_agendamento_direto = []
+                                data_reposicao_fechada = data_agendamento_direto in calendario_sem_aula()
+                                if data_reposicao_fechada:
+                                    st.warning("Data sem aula: escolha outro dia para a reposição.")
 
-                                for turma in turmas_edicao_reposicao:
+                                for turma in ([] if data_reposicao_fechada else turmas_edicao_reposicao):
                                     if (
                                         dia_semana_agendamento
                                         not in obter_dias_semana(
@@ -7734,10 +7791,13 @@ elif menu == "✅ Presenças":
                                     nova_data_reposicao.weekday()
                                 )
 
+                                data_edicao_fechada = nova_data_reposicao in calendario_sem_aula()
+                                if data_edicao_fechada:
+                                    st.warning("Data sem aula: escolha outro dia para a reposição.")
                                 turmas_edicao_data = [
                                     turma
                                     for turma
-                                    in turmas_edicao_reposicao
+                                    in ([] if data_edicao_fechada else turmas_edicao_reposicao)
                                     if (
                                         dia_semana_edicao
                                         in obter_dias_semana(
@@ -8015,7 +8075,9 @@ elif menu == "✅ Presenças":
                             aluno_ausencia_label
                         ]
 
-                        if (
+                        if data_ausencia_futura in calendario_sem_aula():
+                            st.warning("Não há aula nesta data. Não é necessário lançar ausência.")
+                        elif (
                             data_ausencia_futura.weekday()
                             in obter_dias_semana(
                                 dados_aluno_ausencia[3]
@@ -8283,7 +8345,9 @@ elif menu == "✅ Presenças":
                 turma_destino_id = None
 
                 if dados_aluno_antecipacao:
-                    if (
+                    if data_original_antecipacao in calendario_sem_aula() or data_antecipada in calendario_sem_aula():
+                        st.warning("A aula original e o horário antecipado precisam estar em dias com aula.")
+                    elif (
                         data_original_antecipacao.weekday()
                         not in obter_dias_semana(
                             dados_aluno_antecipacao[3]
@@ -8761,18 +8825,9 @@ elif menu == "✅ Presenças":
             for r in cursor.fetchall()
         }
 
-        cursor.execute("""
-            SELECT data
-            FROM dias_sem_aula
-            WHERE data BETWEEN ? AND ?
-        """, (
-            str(inicio_mapa_vagas),
-            str(fim_mapa_vagas)
-        ))
-
         dias_sem_aula_mapa = {
-            str(r[0])[:10]
-            for r in cursor.fetchall()
+            dia.isoformat() for dia in calendario_sem_aula()
+            if inicio_mapa_vagas <= dia <= fim_mapa_vagas
         }
 
         disponibilidade_por_data = {}
@@ -9038,30 +9093,7 @@ elif menu == "💰 Financeiro":
     )
 
     # Dias sem aula para cálculo dos ciclos
-    cursor.execute("""
-        SELECT data
-        FROM dias_sem_aula
-    """)
-
-    dias_sem_aula_fin_quadro = set()
-
-    for registro_dia_fin in cursor.fetchall():
-        valor_dia_fin = registro_dia_fin[0]
-
-        if isinstance(valor_dia_fin, date):
-            dias_sem_aula_fin_quadro.add(
-                valor_dia_fin
-            )
-        else:
-            try:
-                dias_sem_aula_fin_quadro.add(
-                    datetime.strptime(
-                        str(valor_dia_fin)[:10],
-                        "%Y-%m-%d"
-                    ).date()
-                )
-            except Exception:
-                pass
+    dias_sem_aula_fin_quadro = calendario_sem_aula()
 
     cursor.execute("""
         SELECT
@@ -9391,22 +9423,7 @@ elif menu == "💰 Financeiro":
             else:
                 dias_turma_aluno = None
 
-            cursor.execute("""
-                SELECT data
-                FROM dias_sem_aula
-            """)
-
-            dias_fechados_banco = cursor.fetchall()
-
-            dias_fechados = set()
-
-            for dia in dias_fechados_banco:
-                dias_fechados.add(
-                    datetime.strptime(
-                        dia[0],
-                        "%Y-%m-%d"
-                    ).date()
-                )
+            dias_fechados = calendario_sem_aula()
 
             if plano == "8 aulas":
                 quantidade_aulas_plano = 8
@@ -11005,82 +11022,89 @@ elif menu == "👨‍🏫 Instrutores":
             )
 elif menu == "📆 Dias sem aula":
     st.title("Dias sem aula")
+    if st.session_state.get("mensagem_calendario"):
+        st.success(st.session_state.pop("mensagem_calendario"))
+    st.caption("As aulas dos dias bloqueados não são contadas no plano. As renovações são recalculadas automaticamente.")
 
-    aba_cadastrar, aba_lista = st.tabs(
-        ["➕ Cadastrar", "📋 Dias cadastrados"]
-    )
+    aba_cadastrar, aba_lista = st.tabs(["➕ Cadastrar", "📋 Dias e períodos cadastrados"])
+    hoje_cal = datetime.now(ZoneInfo("America/Bahia")).date()
 
     with aba_cadastrar:
-        st.subheader("Cadastrar dia sem aula")
-
-        data_sem_aula = st.date_input(
-            "Data"
-        )
-
-        motivo = st.text_input(
-            "Motivo",
-            placeholder="Ex.: Feriado"
-        )
-
-        observacao = st.text_area(
-            "Observação",
-            placeholder="Ex.: Estúdio estará fechado."
-        )
-
-        if st.button("Salvar dia sem aula"):
-            cursor.execute(
-                """
-                INSERT INTO dias_sem_aula
-                (data, motivo, observacao)
-                VALUES (?, ?, ?)
-                """,
-                (
-                    str(data_sem_aula),
-                    motivo,
-                    observacao
-                )
-            )
-
-            conn.commit()
-
-            st.success("Dia sem aula cadastrado com sucesso!")
-            st.rerun()
+        tipo_fechamento = st.radio("Tipo de cadastro", ["Período sem aulas", "Dia avulso"], horizontal=True, key="tipo_fechamento_cal")
+        em_periodo = tipo_fechamento == "Período sem aulas"
+        if em_periodo:
+            col_ini, col_fim = st.columns(2)
+            inicio = col_ini.date_input("Primeiro dia sem aula", value=hoje_cal + timedelta(days=1), key="periodo_inicio")
+            fim = col_fim.date_input("Último dia sem aula", value=hoje_cal + timedelta(days=22), key="periodo_fim")
+            if fim >= inicio:
+                st.caption(f"{(fim - inicio).days + 1} dias corridos bloqueados • retorno a partir de {(fim + timedelta(days=1)):%d/%m/%Y}, conforme os dias da turma.")
+            else:
+                st.warning("A data final deve ser igual ou posterior à inicial.")
+        else:
+            inicio = st.date_input("Dia sem aula", value=hoje_cal, key="avulso_data")
+            fim = inicio
+        motivo = st.text_input("Motivo", value="Recesso de fim de ano" if em_periodo else "", key=f"motivo_cal_{em_periodo}")
+        observacao = st.text_area("Observação (opcional)", key=f"obs_cal_{em_periodo}")
+        if st.button("Cadastrar período completo" if em_periodo else "Salvar dia sem aula", type="primary", use_container_width=True, key="salvar_fechamento"):
+            if validar_fechamento(inicio, fim, motivo, avulso=not em_periodo):
+                if em_periodo:
+                    cursor.execute("""INSERT INTO periodos_sem_aula (data_inicio, data_fim, motivo, observacao)
+                        VALUES (?, ?, ?, ?) ON CONFLICT (data_inicio, data_fim) DO NOTHING""",
+                        (str(inicio), str(fim), motivo.strip(), observacao.strip()))
+                else:
+                    cursor.execute("INSERT INTO dias_sem_aula (data, motivo, observacao) VALUES (?, ?, ?)",
+                        (str(inicio), motivo.strip(), observacao.strip()))
+                st.session_state["mensagem_calendario"] = "Fechamento cadastrado. As datas de renovação já consideram o novo calendário."
+                st.rerun()
 
     with aba_lista:
-        cursor.execute(
-            """
-            SELECT id, data, motivo, observacao
-            FROM dias_sem_aula
-            ORDER BY data
-            """
-        )
-
-        dias = cursor.fetchall()
-
-        if not dias:
-            st.info("Nenhum dia sem aula cadastrado.")
-        else:
-            for dia in dias:
-                st.write(
-                    f"📅 {dia[1]} | "
-                    f"{dia[2] or 'Sem motivo informado'}"
-                )
-
-                if dia[3]:
-                    st.caption(dia[3])
-
-                if st.button(
-                    "🗑️ Excluir",
-                    key=f"excluir_dia_{dia[0]}"
-                ):
-                    cursor.execute(
-                        "DELETE FROM dias_sem_aula WHERE id = ?",
-                        (dia[0],)
-                    )
-                    conn.commit()
+        st.subheader("Períodos sem aulas")
+        cursor.execute("SELECT id, data_inicio, data_fim, motivo, observacao FROM periodos_sem_aula ORDER BY data_inicio DESC")
+        periodos = cursor.fetchall()
+        if not periodos:
+            st.caption("Nenhum período cadastrado.")
+        for pid, ini, fim, motivo_p, obs_p in periodos:
+            ini, fim = converter_data_calendario(ini), converter_data_calendario(fim)
+            with st.expander(f"{ini:%d/%m/%Y} a {fim:%d/%m/%Y} · {motivo_p} · {(fim-ini).days+1} dias"):
+                st.caption(f"Retorno previsto a partir de {fim + timedelta(days=1):%d/%m/%Y}, conforme a turma.")
+                with st.form(f"editar_periodo_{pid}"):
+                    c1, c2 = st.columns(2)
+                    nova_ini = c1.date_input("Primeiro dia sem aula", value=ini)
+                    nova_fim = c2.date_input("Último dia sem aula", value=fim)
+                    novo_motivo = st.text_input("Motivo", value=motivo_p)
+                    nova_obs = st.text_area("Observação", value=obs_p or "")
+                    confirmar_exclusao = st.checkbox("Confirmo que desejo excluir este período completo")
+                    c_salvar, c_excluir = st.columns(2)
+                    salvar = c_salvar.form_submit_button("Salvar alterações", use_container_width=True)
+                    excluir = c_excluir.form_submit_button("Excluir período", use_container_width=True)
+                if salvar and validar_fechamento(nova_ini, nova_fim, novo_motivo, periodo_id=pid):
+                    cursor.execute("""UPDATE periodos_sem_aula SET data_inicio=?, data_fim=?, motivo=?, observacao=? WHERE id=?""",
+                        (str(nova_ini), str(nova_fim), novo_motivo.strip(), nova_obs.strip(), pid))
+                    st.session_state["mensagem_calendario"] = "Período atualizado. As renovações foram recalculadas."
                     st.rerun()
+                if excluir:
+                    if not confirmar_exclusao:
+                        st.warning("Marque a confirmação para excluir o período.")
+                    else:
+                        cursor.execute("DELETE FROM periodos_sem_aula WHERE id=?", (pid,))
+                        st.session_state["mensagem_calendario"] = "Período excluído. Os dias avulsos e feriados cadastrados separadamente foram preservados."
+                        st.rerun()
 
-                st.divider()
+        st.divider()
+        st.subheader("Dias avulsos")
+        cursor.execute("SELECT id, data, motivo, observacao FROM dias_sem_aula ORDER BY data DESC")
+        dias = cursor.fetchall()
+        if not dias:
+            st.caption("Nenhum dia avulso cadastrado.")
+        for did, dia, motivo_d, obs_d in dias:
+            st.write(f"📅 {converter_data_calendario(dia):%d/%m/%Y} | {motivo_d or 'Sem motivo informado'}")
+            if obs_d:
+                st.caption(obs_d)
+            if st.button("🗑️ Excluir dia", key=f"excluir_dia_{did}"):
+                cursor.execute("DELETE FROM dias_sem_aula WHERE id=?", (did,))
+                st.session_state["mensagem_calendario"] = "Dia avulso excluído. Se estiver dentro de um período de recesso, continuará bloqueado."
+                st.rerun()
+            st.divider()
 
 elif menu == "📊 Relatórios":
     st.title("Relatórios")
