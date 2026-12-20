@@ -1034,6 +1034,33 @@ def calendario_sem_aula():
         _calendario_sem_aula_run = fechados
     return _calendario_sem_aula_run
 
+_antecipacoes_realizadas_run = None
+
+def antecipacoes_realizadas_no_fechamento(aluno_id, dias_fechados):
+    """Aula cujo dia original foi fechado, mas cuja antecipação já foi feita.
+    Vale só para o próprio aluno; não reabre a turma/data no calendário.
+    """
+    global _antecipacoes_realizadas_run
+    if not dias_fechados:
+        return set()
+    if _antecipacoes_realizadas_run is None:
+        cursor.execute("""
+            SELECT aluno_id, data_original, data_antecipada
+            FROM antecipacoes_aulas
+            WHERE status = 'Realizada'
+        """)
+        por_aluno = {}
+        hoje_local = datetime.now(ZoneInfo("America/Bahia")).date()
+        for aid, dia_original, dia_realizado in cursor.fetchall():
+            original = converter_data_calendario(dia_original)
+            realizado = converter_data_calendario(dia_realizado)
+            if realizado < original and realizado <= hoje_local:
+                por_aluno.setdefault(aid, set()).add((original, realizado))
+        _antecipacoes_realizadas_run = por_aluno
+    return {original for original, realizado in _antecipacoes_realizadas_run.get(aluno_id, set())
+            if original in dias_fechados and realizado not in dias_fechados}
+
+
 def conflitos_fechamento(inicio, fim, novas_datas):
     """Não cancela agendamentos, não apaga presenças nem altera pagamentos."""
     if not novas_datas:
@@ -1049,7 +1076,7 @@ def conflitos_fechamento(inicio, fim, novas_datas):
             WHERE r.data_reposicao BETWEEN ? AND ? AND r.status IN ('Agendada','Realizada')"""),
         ("Aula original de antecipação", """SELECT aa.data_original, a.nome, aa.status
             FROM antecipacoes_aulas aa LEFT JOIN alunos a ON a.id=aa.aluno_id
-            WHERE aa.data_original BETWEEN ? AND ? AND aa.status IN ('Agendada','Realizada')"""),
+            WHERE aa.data_original BETWEEN ? AND ? AND aa.status = 'Agendada'"""),
         ("Horário antecipado", """SELECT aa.data_antecipada, a.nome, aa.status
             FROM antecipacoes_aulas aa LEFT JOIN alunos a ON a.id=aa.aluno_id
             WHERE aa.data_antecipada BETWEEN ? AND ? AND aa.status IN ('Agendada','Realizada')"""),
@@ -1238,53 +1265,44 @@ def calcular_data_renovacao(
     data_inicio,
     texto_dias,
     quantidade_aulas,
-    dias_sem_aula
+    dias_sem_aula,
+    antecipadas_realizadas=()
 ):
     dias_turma = obter_dias_semana(texto_dias)
-
     if not dias_turma:
         return None
-
     data_atual = data_inicio
     aulas_contadas = 0
-
     while True:
-
-        if (
-            data_atual.weekday() in dias_turma
-            and data_atual not in dias_sem_aula
-        ):
-            aulas_contadas += 1
-
-            if aulas_contadas > quantidade_aulas:
-                return data_atual
-
+        if data_atual.weekday() in dias_turma:
+            aberta = data_atual not in dias_sem_aula
+            if aulas_contadas >= quantidade_aulas:
+                if aberta:
+                    return data_atual
+            elif aberta or data_atual in antecipadas_realizadas:
+                aulas_contadas += 1
         data_atual += timedelta(days=1)
 
 def calcular_fim_ciclo(
     data_inicio,
     texto_dias,
     quantidade_aulas,
-    dias_sem_aula
+    dias_sem_aula,
+    antecipadas_realizadas=()
 ):
     dias_turma = obter_dias_semana(texto_dias)
-
     if not dias_turma:
         return None
-
     data_atual = data_inicio
     aulas_contadas = 0
-
     while True:
         if (
             data_atual.weekday() in dias_turma
-            and data_atual not in dias_sem_aula
+            and (data_atual not in dias_sem_aula or data_atual in antecipadas_realizadas)
         ):
             aulas_contadas += 1
-
             if aulas_contadas == quantidade_aulas:
                 return data_atual
-
         data_atual += timedelta(days=1)
 # =========================
 # MENU LATERAL COM BOTÕES
@@ -2506,7 +2524,8 @@ elif menu == "🏠 Início":
             data_inicio_ciclo,
             dias_turma,
             quantidade_aulas,
-            dias_sem_aula_inicio
+            dias_sem_aula_inicio,
+            antecipacoes_realizadas_no_fechamento(registro[0], dias_sem_aula_inicio)
         )
 
         if data_prevista:
@@ -4487,7 +4506,8 @@ elif menu == "👥 Alunos":
                                     inicio_obj_download,
                                     dias_turma_historico,
                                     qtd_aulas_download,
-                                    dias_sem_aula_historico
+                                    dias_sem_aula_historico,
+                                    antecipacoes_realizadas_no_fechamento(aluno_id_historico, dias_sem_aula_historico)
                                 )
                             except Exception:
                                 fim_download = None
@@ -4787,7 +4807,8 @@ elif menu == "👥 Alunos":
                                 inicio_data,
                                 dias_turma_historico,
                                 quantidade_aulas_historico,
-                                dias_sem_aula_historico
+                                dias_sem_aula_historico,
+                                antecipacoes_realizadas_no_fechamento(aluno_id_historico, dias_sem_aula_historico)
                             )
 
                             proxima_renovacao = (
@@ -4795,7 +4816,8 @@ elif menu == "👥 Alunos":
                                     inicio_data,
                                     dias_turma_historico,
                                     quantidade_aulas_historico,
-                                    dias_sem_aula_historico
+                                    dias_sem_aula_historico,
+                                    antecipacoes_realizadas_no_fechamento(aluno_id_historico, dias_sem_aula_historico)
                                 )
                             )
 
@@ -9168,7 +9190,8 @@ elif menu == "💰 Financeiro":
                     inicio_ciclo_fin_quadro,
                     dias_turma_fin_quadro,
                     quantidade_aulas_fin_quadro,
-                    dias_sem_aula_fin_quadro
+                    dias_sem_aula_fin_quadro,
+                    antecipacoes_realizadas_no_fechamento(registro_fin_quadro[0], dias_sem_aula_fin_quadro)
                 )
             )
         except Exception:
@@ -9434,7 +9457,8 @@ elif menu == "💰 Financeiro":
                 data_inicio_ciclo,
                 dias_turma_aluno,
                 quantidade_aulas_plano,
-                dias_fechados
+                dias_fechados,
+                antecipacoes_realizadas_no_fechamento(aluno_id_financeiro, dias_fechados)
             )
 
             if data_renovacao:
@@ -11024,7 +11048,7 @@ elif menu == "📆 Dias sem aula":
     st.title("Dias sem aula")
     if st.session_state.get("mensagem_calendario"):
         st.success(st.session_state.pop("mensagem_calendario"))
-    st.caption("As aulas dos dias bloqueados não são contadas no plano. As renovações são recalculadas automaticamente.")
+    st.caption("As aulas não realizadas durante o fechamento são adiadas. Antecipações já realizadas permanecem válidas no plano do aluno. As renovações são recalculadas automaticamente.")
 
     aba_cadastrar, aba_lista = st.tabs(["➕ Cadastrar", "📋 Dias e períodos cadastrados"])
     hoje_cal = datetime.now(ZoneInfo("America/Bahia")).date()
